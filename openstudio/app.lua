@@ -25,6 +25,7 @@ function M.run()
   local width, height = gpu.getResolution()
   if width < 24 or height < 8 then return nil, "Connect a screen with at least 24x8 characters." end
   local sidebarWidth = math.max(12, math.min(24, math.floor(width * 0.27)))
+  local ai = aiModule.new(filesystem, serialization, internet)
 
   local app = {
     gpu = gpu,
@@ -36,14 +37,16 @@ function M.run()
     directory = "/home",
     fileScroll = 1,
     selectedPath = nil,
-    message = internet and "Offline-ready; AI needs an API key." or "Offline mode; no Internet card is available.",
+    message = not internet and "Offline mode; no Internet card is available."
+      or ai:hasKey() and "AI ready; credentials loaded from local settings."
+      or "Offline-ready; configure an AI provider.",
     errorLine = nil,
     running = true,
     internetAvailable = internet ~= nil,
     chatOpen = false,
     chatMessages = {},
     chatScroll = 0,
-    ai = aiModule.new(filesystem, serialization, internet)
+    ai = ai
   }
 
   function app:fileList()
@@ -61,8 +64,8 @@ function M.run()
 
   function app:setMessage(message, isError)
     self.message = tostring(message or "")
-    if isError then self.errorLine = self.currentEditor() and self.currentEditor().y or nil
-    else self.errorLine = nil end
+    local editor = self:currentEditor()
+    self.errorLine = isError and editor and editor.y or nil
   end
 
   function app:openFile(path, create)
@@ -307,11 +310,12 @@ function M.run()
     if not endpoint then return end
     local model = app:readPrompt("Exact model ID from your provider", app.ai.config.model)
     if not model then return end
-    local key = app:readPrompt("API key (kept in memory only)", "", true)
-    if not key then return end
+    local key = app:readPrompt("API key (blank keeps it; DELETE removes it)", "", true)
+    if key == nil then return end
     local ok, reason = app.ai:configure(provider, endpoint, model, key)
     if not ok then app:setMessage(reason or "Could not save AI settings.", true)
-    else app:setMessage("AI connected. The key stays in memory until you exit.") end
+    elseif app.ai:hasKey() then app:setMessage("AI settings saved locally. Keep this computer and its files secure.")
+    else app:setMessage("AI settings saved without an API key.") end
   end
 
   local function saveChatMessage(role, content)
@@ -443,6 +447,26 @@ function M.run()
     end
   end
 
+  local function dispatchPaste(value)
+    if type(value) ~= "string" or value == "" then return end
+    local editor = app:currentEditor()
+    if not editor then
+      app:setMessage("Open a file before pasting code.", true)
+      return
+    end
+    value = value:gsub("\r\n", "\n"):gsub("\r", "\n")
+    value = value:gsub("[%z\1-\8\11\12\14-\31\127]", "")
+    local available = editorModule.MAX_FILE_BYTES - #editor:text()
+    if available <= 0 then
+      app:setMessage("Paste skipped: file is at the 32 KiB limit.", true)
+      return
+    end
+    local truncated = #value > available
+    if truncated then value = value:sub(1, available) end
+    editor:insert(value)
+    app:setMessage(truncated and "Paste truncated at the 32 KiB file limit." or "Pasted clipboard text.", truncated)
+  end
+
   local function dispatchKey(char, code)
     local keys = keyboard.keys
     local editor = app:currentEditor()
@@ -521,6 +545,7 @@ function M.run()
     if name == "interrupted" then app.running = false
     elseif name == "touch" then dispatchTouch(name, address, a, b)
     elseif name == "key_down" then dispatchKey(a, b)
+    elseif name == "clipboard" then dispatchPaste(a)
     elseif name == "scroll" then dispatchScroll(a, c) end
   end
   gpu.setBackground(0x000000)

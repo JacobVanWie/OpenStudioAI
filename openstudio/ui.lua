@@ -2,11 +2,14 @@ local patch = require("openstudio.patch")
 
 local M = {}
 local colors = {
-  background = 0x101820,
-  panel = 0x1B2732,
-  text = 0xD6DEE5,
-  muted = 0x8394A2,
-  accent = 0x61AFEF,
+  background = 0x08131F,
+  panel = 0x15344A,
+  sidebar = 0x102A3D,
+  chat = 0x0D2636,
+  separator = 0x397A9D,
+  text = 0xE5F0F7,
+  muted = 0x9BB1BF,
+  accent = 0x55C2F2,
   keyword = 0xC678DD,
   string = 0x98C379,
   comment = 0x6A9955,
@@ -73,6 +76,17 @@ local function text(gpu, x, y, value, color, width, back)
   end
 end
 
+local function border(x, y, width, height, color, back)
+  if width < 2 or height < 2 then return end
+  local horizontal = string.rep("-", width - 2)
+  text(nil, x, y, "+" .. horizontal .. "+", color, width, back)
+  text(nil, x, y + height - 1, "+" .. horizontal .. "+", color, width, back)
+  for row = y + 1, y + height - 2 do
+    text(nil, x, row, "|", color, 1, back)
+    text(nil, x + width - 1, row, "|", color, 1, back)
+  end
+end
+
 local function dimensions(app)
   local width, height = app.gpu.getResolution()
   local side = math.max(12, math.min(24, math.floor(width * 0.27)))
@@ -120,7 +134,7 @@ local function buildChatLines(app, width)
       "Anthropic: api.anthropic.com/v1/messages",
       "4. Enter the exact model ID from your provider.",
       "5. Enter your API key at SETUP.",
-      "The key stays in memory until you exit; it is not saved. Your prompts and code go to that provider, and API use may cost money."
+      "The key is saved locally in plain text. Keep this computer secure. Prompts and code go to your provider; API use may cost money."
     }
     if not app.internetAvailable then
       table.insert(guide, 1, "AI is offline: connect an Internet Card. Editing and running local files still work.")
@@ -228,7 +242,9 @@ function M.draw(app)
     fill(gpu, side + 1, 3, width - side - chatWidth, 1, colors.panel)
     text(gpu, side + 2, 3, editor and editor.path or "No file open", colors.muted, width - side - chatWidth - 2)
 
-    text(gpu, 1, 4, app.directory, colors.muted, side, colors.background)
+    fill(gpu, 1, 4, side, height - 5, colors.sidebar)
+    text(gpu, 1, 4, app.directory, colors.muted, side, colors.sidebar)
+    fill(gpu, side + 1, 4, width - side - chatWidth - 1, height - 5, colors.background)
     local entries, reason = app:fileList()
     if not entries then
       text(gpu, 1, 5, reason or "Cannot list directory", colors.error, side)
@@ -240,35 +256,36 @@ function M.draw(app)
         local row = offset + 5
         local selected = app.selectedPath == entry.path
         text(gpu, 1, row, (entry.directory and "[+] " or "    ") .. entry.name,
-          entry.directory and colors.accent or colors.text, side, selected and 0x304050 or colors.background)
+          entry.directory and colors.accent or colors.text, side, selected and 0x304050 or colors.sidebar)
         app.fileButtons[#app.fileButtons + 1] = {x1 = 1, x2 = side, y = row, action = "entry", entry = entry}
       end
     end
   end
 
-  local contentX, contentWidth, top, bottom = side + 6, math.max(1, width - side - chatWidth - 5), 4, height - 1
+  local contentX, contentWidth, top, bottom = side + 6, math.max(1, width - side - chatWidth - 7), 4, height - 1
   local numberWidth = math.max(2, #tostring(editor and #editor.lines or 1))
   if chatOverlay then
     contentX, contentWidth = 2, width - 2
   end
   if chatOverlay then
-    text(gpu, 2, 3, "AI CHAT", colors.accent, width - 2)
+    border(1, 3, width, height - 5, colors.separator, colors.background)
+    text(gpu, 3, 4, "AI CHAT", colors.accent, width - 4, colors.background)
     local chatContent = app.chatLines or {}
-    local visibleLines = math.max(1, height - 7)
+    local visibleLines = math.max(1, height - 10)
     app.chatScroll = math.max(0, math.min(app.chatScroll or 0, math.max(0, #chatContent - visibleLines)))
     local firstLine = math.max(1, #chatContent - visibleLines - app.chatScroll + 1)
     for index = firstLine, #chatContent do
-      text(gpu, 2, index - firstLine + 4, chatContent[index].text, chatContent[index].color, width - 2)
+      text(gpu, 3, index - firstLine + 5, chatContent[index].text, chatContent[index].color, width - 4)
     end
-    text(gpu, 2, height - 2, "Click ASK to type a message; scroll for history.", colors.muted, width - 2)
+    text(gpu, 3, height - 5, "Click ASK to type; scroll for history.", colors.muted, width - 4)
     local buttonLabels = app.ai and app.ai:hasKey()
       and {{"ASK", "ask"}, {"PATCH", "patch"}, {"CFG", "cfg"}}
       or {{"SETUP", "setup"}, {"ASK", "ask"}, {"CLOSE", "close"}}
     local buttonX = 2
     for _, item in ipairs(buttonLabels) do
       local label = "[" .. item[1] .. "]"
-      text(gpu, buttonX, height - 1, label, colors.accent, #label)
-      app.chatButtons[#app.chatButtons + 1] = {x1 = buttonX, x2 = buttonX + #label - 1, y = height - 1, action = item[2]}
+      text(gpu, buttonX, height - 2, label, colors.accent, #label)
+      app.chatButtons[#app.chatButtons + 1] = {x1 = buttonX, x2 = buttonX + #label - 1, y = height - 2, action = item[2]}
       buttonX = buttonX + #label + 1
     end
   elseif editor then
@@ -310,27 +327,36 @@ function M.draw(app)
 
   if app.chatOpen and not chatOverlay then
     local chatX = width - chatWidth + 1
-    fill(gpu, chatX, 3, chatWidth, height - 3, colors.panel)
-    text(gpu, chatX + 1, 3, "AI CHAT", colors.accent, chatWidth - 2, colors.panel)
+    fill(gpu, chatX, 3, chatWidth, height - 3, colors.chat)
+    border(chatX, 3, chatWidth, height - 5, colors.separator, colors.chat)
+    text(gpu, chatX + 2, 4, "AI CHAT", colors.accent, chatWidth - 4, colors.chat)
     local chatContent = app.chatLines or {}
-    local visibleLines = math.max(1, height - 8)
+    local visibleLines = math.max(1, height - 10)
     app.chatScroll = math.max(0, math.min(app.chatScroll or 0, math.max(0, #chatContent - visibleLines)))
     local firstLine = math.max(1, #chatContent - visibleLines - app.chatScroll + 1)
     for index = firstLine, #chatContent do
-      text(gpu, chatX + 1, index - firstLine + 4, chatContent[index].text,
-        chatContent[index].color, chatWidth - 2, colors.panel)
+      text(gpu, chatX + 2, index - firstLine + 5, chatContent[index].text,
+        chatContent[index].color, chatWidth - 4, colors.chat)
     end
-    text(gpu, chatX + 1, height - 2, "ASK opens the message prompt.", colors.muted, chatWidth - 2, colors.panel)
+    text(gpu, chatX + 2, height - 5, "ASK to type; scroll for history.", colors.muted, chatWidth - 4, colors.chat)
     local buttonLabels = app.ai and app.ai:hasKey()
       and {{"ASK", "ask"}, {"PATCH", "patch"}, {"CFG", "cfg"}}
       or {{"SETUP", "setup"}, {"ASK", "ask"}, {"X", "close"}}
-    local buttonX = chatX + 1
+    local buttonX = chatX + 2
     for _, item in ipairs(buttonLabels) do
       local label = "[" .. item[1] .. "]"
-      text(gpu, buttonX, height - 1, label, colors.accent, #label, colors.panel)
-      app.chatButtons[#app.chatButtons + 1] = {x1 = buttonX, x2 = buttonX + #label - 1, y = height - 1, action = item[2]}
+      text(gpu, buttonX, height - 2, label, colors.accent, #label, colors.chat)
+      app.chatButtons[#app.chatButtons + 1] = {x1 = buttonX, x2 = buttonX + #label - 1, y = height - 2, action = item[2]}
       buttonX = buttonX + #label + 1
     end
+  end
+
+  for row = 4, height - 1 do
+    text(gpu, side + 4, row, "|", colors.separator, 1, colors.background)
+    text(gpu, width - chatWidth - 1, row, "|", colors.separator, 1, colors.background)
+  end
+  if chatWidth > 0 then
+    for row = 3, height - 1 do text(gpu, width - chatWidth + 1, row, "|", colors.separator, 1, colors.chat) end
   end
 
   fill(gpu, 1, height, width, 1, colors.panel)
@@ -376,9 +402,13 @@ function M.prompt(app, label, initial, masked)
     text(gpu, left + 1, top, label, colors.accent, boxWidth - 2, colors.panel)
     local shown = masked and string.rep("*", #value) or value
     text(gpu, left + 1, top + 2, shown .. "_", colors.text, boxWidth - 2, colors.background)
+    text(gpu, left + 1, top + 3, "Enter accepts  Esc cancels  Shift+Ins pastes", colors.muted, boxWidth - 2, colors.panel)
     local name, _, char, code = app.event.pull()
     if name == "interrupted" then restoreAfterOverlay(app); return nil end
-    if name == "key_down" then
+    if name == "clipboard" and type(char) == "string" then
+      local pasted = char:gsub("[\r\n\t]", " "):gsub("[%z\1-\31\127]", "")
+      value = (value .. pasted):sub(1, 240)
+    elseif name == "key_down" then
       if code == keys.enter then restoreAfterOverlay(app); return value
       elseif code == escape then restoreAfterOverlay(app); return nil
       elseif code == keys.back then value = value:sub(1, -2)

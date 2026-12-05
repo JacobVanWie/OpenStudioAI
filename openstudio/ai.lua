@@ -60,7 +60,8 @@ local function loadConfig(filesystem, serialization)
   local defaults = {
     provider = "openai-compatible",
     endpoint = "",
-    model = ""
+    model = "",
+    key = nil
   }
   if not filesystem.exists(CONFIG_PATH) then return defaults end
   local handle = filesystem.open(CONFIG_PATH, "r")
@@ -72,6 +73,7 @@ local function loadConfig(filesystem, serialization)
     if type(config.provider) == "string" then defaults.provider = config.provider end
     if type(config.endpoint) == "string" then defaults.endpoint = config.endpoint end
     if type(config.model) == "string" then defaults.model = config.model end
+    if type(config.key) == "string" then defaults.key = config.key end
   end
   return defaults
 end
@@ -84,7 +86,8 @@ local function saveConfig(filesystem, serialization, config)
   local wrote, writeError = handle:write(serialization.serialize({
     provider = config.provider,
     endpoint = config.endpoint,
-    model = config.model
+    model = config.model,
+    key = config.key
   }))
   handle:close()
   if not wrote then return nil, writeError end
@@ -93,7 +96,7 @@ end
 
 function M.new(filesystem, serialization, internet)
   local config = loadConfig(filesystem, serialization)
-  local client = {config = config, key = nil}
+  local client = {config = config, key = config.key}
 
   function client:configure(provider, endpoint, model, key)
     provider, endpoint, model, key = trim(provider), trim(endpoint), trim(model), trim(key)
@@ -102,10 +105,15 @@ function M.new(filesystem, serialization, internet)
       return nil, "use a complete HTTPS chat-completions endpoint"
     end
     if model == "" then return nil, "model name cannot be empty" end
-    self.config.provider = provider
-    self.config.endpoint, self.config.model = endpoint, model
-    self.key = key ~= "" and key or nil
-    return saveConfig(filesystem, serialization, self.config)
+    local clearKey = key == "DELETE"
+    local nextKey
+    if not clearKey then nextKey = key ~= "" and key or self.key end
+    if not nextKey and not clearKey then return nil, "enter an API key before saving the provider settings" end
+    local nextConfig = {provider = provider, endpoint = endpoint, model = model, key = nextKey}
+    local saved, saveError = saveConfig(filesystem, serialization, nextConfig)
+    if not saved then return nil, saveError end
+    self.config, self.key = nextConfig, nextKey
+    return true
   end
 
   function client:hasKey()

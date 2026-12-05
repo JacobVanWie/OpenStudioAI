@@ -136,7 +136,15 @@ local internet = {
 }
 local aiClient = ai.new(fakeFilesystem, serialization, internet)
 assert(aiClient:configure("openai-compatible", "https://example.test/v1/chat/completions", "model-x", "test-secret"))
-assert(not stored["/home/.openstudio-ai"]:find("test-secret", 1, true))
+assert(stored["/home/.openstudio-ai"]:find("test-secret", 1, true), "API key should persist in local settings")
+local restoredAI = ai.new(fakeFilesystem, serialization, internet)
+assert(restoredAI:hasKey(), "saved API key should load after restart")
+assert(restoredAI:configure("openai-compatible", "https://example.test/v1/chat/completions", "model-x", ""))
+equal(restoredAI.key, "test-secret", "blank key should keep the saved credential")
+assert(restoredAI:configure("openai-compatible", "https://example.test/v1/chat/completions", "model-x", "DELETE"))
+assert(not restoredAI:hasKey(), "DELETE should clear the locally saved credential")
+local clearedAI = ai.new(fakeFilesystem, serialization, internet)
+assert(not clearedAI:hasKey(), "cleared credentials should stay cleared after restart")
 local context = aiClient:context("/home/main.lua", 'local helper = require("helper")', "runtime error")
 assert(context:find("return 3", 1, true))
 local answer = aiClient:ask("debug", "diagnose", context)
@@ -180,6 +188,27 @@ local promptApp = {
 equal(ui.prompt(promptApp, "Escape should cancel", ""), nil)
 equal(ui.confirmDiff(promptApp, "old", "new"), false)
 ui.showText(promptApp, "Modal smoke test", "A result line")
+local promptEvents = {
+  {"clipboard", "keyboard", "https://paste.example/key", "player"},
+  {"key_down", "keyboard", 0, 28, "player"}
+}
+local promptEventIndex = 0
+local pastedPrompt = {
+  gpu = gpu,
+  keyboard = {keys = {enter = 28, escape = 1, back = 14}},
+  event = {pull = function()
+    promptEventIndex = promptEventIndex + 1
+    return table.unpack(promptEvents[promptEventIndex])
+  end},
+  buttons = {},
+  documents = {},
+  active = 0,
+  directory = "/home",
+  fileList = function() return {} end,
+  currentEditor = function() return nil end
+}
+equal(ui.prompt(pastedPrompt, "Paste API endpoint", ""), "https://paste.example/key",
+  "clipboard events should paste into setup prompts")
 local highlightedEditor = editor.new("/home/highlight.lua", "return 1\nprint('next line')")
 local renderApp = {
   gpu = gpu,
@@ -209,14 +238,16 @@ local chatRenderApp = {
 }
 ui.draw(chatRenderApp)
 assert(table.concat(renderedText, "\n"):find("AI CHAT", 1, true))
-assert(table.concat(renderedText, "\n"):find("api.openai.com", 1, true))
+assert(table.concat(renderedText, "\n"):find("+", 1, true), "chat pane should have visible borders")
 package.preload.component = function()
   return {gpu = gpu, isAvailable = function() return false end}
 end
 package.preload.event = function()
   local events = {
+    {"touch", "screen", 57, 1, 0, "player"},
     {"touch", "screen", 1, 5, 0, "player"},
     {"key_down", "keyboard", string.byte("X"), 45, "player", false},
+    {"clipboard", "keyboard", "paste\ntext", "player"},
     {"touch", "screen", 70, 1, 0, "player"},
     {"key_down", "keyboard", string.byte("I"), 73, "player", true},
     {"interrupted"}
@@ -267,6 +298,7 @@ local app = require("openstudio.app")
 equal(app.run(), true)
 assert(gpuCalls > 0, "the native GPU renderer should draw and restore the screen")
 assert(table.concat(renderedText, "\n"):find("Xprint", 1, true), "clicking a file and typing should render the active editor")
+assert(table.concat(renderedText, "\n"):find("paste", 1, true), "clipboard events should paste into the active editor")
 assert(table.concat(renderedText, "\n"):find("AI CHAT", 1, true), "the AI toolbar action should open the chat sidebar")
 
 dofile("tests/installer.lua")

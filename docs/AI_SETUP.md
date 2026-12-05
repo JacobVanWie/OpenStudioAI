@@ -12,7 +12,7 @@ The model ID is supplied by the provider, not selected from a built-in list. Pro
 1. Connect an OpenComputers Internet Card and open **AI** in OpenStudio AI.
 2. Select **SETUP**. If a model is already configured, select **CFG** to change it.
 3. Enter the adapter name, the **full HTTPS request endpoint** from the table below, and the exact model ID from that provider's catalog.
-4. Paste an API key created with that provider. The key is masked while entering and held in memory only until OpenStudio AI exits.
+4. Paste an API key created with that provider. The key is masked while entering and saved locally so it is available after reboot.
 5. Select **ASK** and try a small prompt such as `Explain what local x = 1 does in Lua`.
 
 The endpoint field needs the complete endpoint, not just the provider's base URL. For example, enter `https://api.groq.com/openai/v1/chat/completions`, not only `https://api.groq.com/openai/v1`.
@@ -53,8 +53,8 @@ The app validates that endpoints start with HTTPS. A local server that only expo
 
 ## Keys, privacy, and cost
 
-- The API key is masked during entry and kept in RAM only; it is not written to `/home/.openstudio-ai`.
-- The provider name, endpoint, and model ID are saved in `/home/.openstudio-ai`. Use **CFG** to change them.
+- The API key is masked during entry and stored in plain text with the provider name, endpoint, and model ID in `/home/.openstudio-ai`. This is not encrypted. Anyone who can read the file can use the key; secure the computer and revoke the key if its storage is exposed.
+- Use **CFG** to change provider settings. Leave the key prompt blank to keep the current saved key, or enter `DELETE` to remove it from local settings.
 - Chat requests include your prompt, recent chat turns, and the active file's source. Up to three literal `require("module")` dependencies beside that file and a relevant captured runtime error may also be sent.
 - Review the provider's data-retention and privacy terms before sending code. Never paste an API key into chat or source code.
 - Providers may charge for API use. Review their current pricing and rate limits before sending requests. OpenStudio AI currently requests up to 700 output tokens per response.
