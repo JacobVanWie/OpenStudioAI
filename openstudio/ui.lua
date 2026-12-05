@@ -1,4 +1,5 @@
 local patch = require("openstudio.patch")
+local editorModule = require("openstudio.editor")
 
 local M = {}
 local colors = {
@@ -76,14 +77,14 @@ local function text(gpu, x, y, value, color, width, back)
   end
 end
 
-local function border(x, y, width, height, color, back)
+local function border(gpu, x, y, width, height, color, back)
   if width < 2 or height < 2 then return end
   local horizontal = string.rep("-", width - 2)
-  text(nil, x, y, "+" .. horizontal .. "+", color, width, back)
-  text(nil, x, y + height - 1, "+" .. horizontal .. "+", color, width, back)
+  text(gpu, x, y, "+" .. horizontal .. "+", color, width, back)
+  text(gpu, x, y + height - 1, "+" .. horizontal .. "+", color, width, back)
   for row = y + 1, y + height - 2 do
-    text(nil, x, row, "|", color, 1, back)
-    text(nil, x + width - 1, row, "|", color, 1, back)
+    text(gpu, x, row, "|", color, 1, back)
+    text(gpu, x + width - 1, row, "|", color, 1, back)
   end
 end
 
@@ -268,7 +269,7 @@ function M.draw(app)
     contentX, contentWidth = 2, width - 2
   end
   if chatOverlay then
-    border(1, 3, width, height - 5, colors.separator, colors.background)
+    border(gpu, 1, 3, width, height - 5, colors.separator, colors.background)
     text(gpu, 3, 4, "AI CHAT", colors.accent, width - 4, colors.background)
     local chatContent = app.chatLines or {}
     local visibleLines = math.max(1, height - 10)
@@ -279,14 +280,17 @@ function M.draw(app)
     end
     text(gpu, 3, height - 5, "Click ASK to type; scroll for history.", colors.muted, width - 4)
     local buttonLabels = app.ai and app.ai:hasKey()
-      and {{"ASK", "ask"}, {"PATCH", "patch"}, {"CFG", "cfg"}}
-      or {{"SETUP", "setup"}, {"ASK", "ask"}, {"CLOSE", "close"}}
-    local buttonX = 2
-    for _, item in ipairs(buttonLabels) do
-      local label = "[" .. item[1] .. "]"
-      text(gpu, buttonX, height - 2, label, colors.accent, #label)
-      app.chatButtons[#app.chatButtons + 1] = {x1 = buttonX, x2 = buttonX + #label - 1, y = height - 2, action = item[2]}
-      buttonX = buttonX + #label + 1
+      and {{{"ASK", "ask"}, {"AGT", "agent"}}, {{"PATCH", "patch"}, {"CFG", "cfg"}}}
+      or {{{"SETUP", "setup"}, {"ASK", "ask"}}, {{"AGT", "agent"}, {"X", "close"}}}
+    for rowIndex, rowButtons in ipairs(buttonLabels) do
+      local buttonX = 2
+      for _, item in ipairs(rowButtons) do
+        local label = "[" .. item[1] .. "]"
+        local buttonY = height - 3 + rowIndex
+        text(gpu, buttonX, buttonY, label, colors.accent, #label)
+        app.chatButtons[#app.chatButtons + 1] = {x1 = buttonX, x2 = buttonX + #label - 1, y = buttonY, action = item[2]}
+        buttonX = buttonX + #label + 1
+      end
     end
   elseif editor then
     local bodyHeight = math.max(1, bottom - top + 1)
@@ -328,7 +332,7 @@ function M.draw(app)
   if app.chatOpen and not chatOverlay then
     local chatX = width - chatWidth + 1
     fill(gpu, chatX, 3, chatWidth, height - 3, colors.chat)
-    border(chatX, 3, chatWidth, height - 5, colors.separator, colors.chat)
+    border(gpu, chatX, 3, chatWidth, height - 6, colors.separator, colors.chat)
     text(gpu, chatX + 2, 4, "AI CHAT", colors.accent, chatWidth - 4, colors.chat)
     local chatContent = app.chatLines or {}
     local visibleLines = math.max(1, height - 10)
@@ -340,14 +344,17 @@ function M.draw(app)
     end
     text(gpu, chatX + 2, height - 5, "ASK to type; scroll for history.", colors.muted, chatWidth - 4, colors.chat)
     local buttonLabels = app.ai and app.ai:hasKey()
-      and {{"ASK", "ask"}, {"PATCH", "patch"}, {"CFG", "cfg"}}
-      or {{"SETUP", "setup"}, {"ASK", "ask"}, {"X", "close"}}
-    local buttonX = chatX + 2
-    for _, item in ipairs(buttonLabels) do
-      local label = "[" .. item[1] .. "]"
-      text(gpu, buttonX, height - 2, label, colors.accent, #label, colors.chat)
-      app.chatButtons[#app.chatButtons + 1] = {x1 = buttonX, x2 = buttonX + #label - 1, y = height - 2, action = item[2]}
-      buttonX = buttonX + #label + 1
+      and {{{"ASK", "ask"}, {"AGT", "agent"}}, {{"PATCH", "patch"}, {"CFG", "cfg"}}}
+      or {{{"SETUP", "setup"}, {"ASK", "ask"}}, {{"AGT", "agent"}, {"X", "close"}}}
+    for rowIndex, rowButtons in ipairs(buttonLabels) do
+      local buttonX = chatX + 2
+      for _, item in ipairs(rowButtons) do
+        local label = "[" .. item[1] .. "]"
+        local buttonY = height - 3 + rowIndex
+        text(gpu, buttonX, buttonY, label, colors.accent, #label, colors.chat)
+        app.chatButtons[#app.chatButtons + 1] = {x1 = buttonX, x2 = buttonX + #label - 1, y = buttonY, action = item[2]}
+        buttonX = buttonX + #label + 1
+      end
     end
   end
 
@@ -417,6 +424,89 @@ function M.prompt(app, label, initial, masked)
   end
 end
 
+function M.textArea(app, label, initial)
+  local buffer = editorModule.new("/chat-input", initial or "")
+  local keys = app.keyboard.keys
+  local escape = keys.escape or 0x01
+  local maximumBytes = 6000
+  while true do
+    M.draw(app)
+    local gpu, width, height = app.gpu, app.gpu.getResolution()
+    local boxWidth = math.max(12, width - 4)
+    local boxHeight = math.max(5, math.min(10, height - 2))
+    local left, top = 2, math.max(1, height - boxHeight - 1)
+    local bodyHeight = math.max(1, boxHeight - 3)
+    local bodyWidth = math.max(1, boxWidth - 4)
+    if buffer.y < buffer.scroll then buffer.scroll = buffer.y end
+    if buffer.y >= buffer.scroll + bodyHeight then buffer.scroll = buffer.y - bodyHeight + 1 end
+    local firstColumn = math.max(1, buffer.x - bodyWidth + 1)
+
+    fill(gpu, left, top, boxWidth, boxHeight, colors.chat)
+    border(gpu, left, top, boxWidth, boxHeight, colors.separator, colors.chat)
+    text(gpu, left + 2, top, label, colors.accent, boxWidth - 4, colors.chat)
+    for offset = 0, bodyHeight - 1 do
+      local lineNumber = buffer.scroll + offset
+      local row = top + offset + 1
+      local line = buffer.lines[lineNumber]
+      if line then
+        text(gpu, left + 2, row, line:sub(firstColumn, firstColumn + bodyWidth - 1),
+          colors.text, bodyWidth, colors.chat)
+      end
+      if lineNumber == buffer.y then
+        local cursorX = left + 2 + buffer.x - firstColumn
+        if cursorX >= left + 2 and cursorX < left + boxWidth - 2 then
+          local character = buffer.lines[lineNumber]:sub(buffer.x, buffer.x)
+          text(gpu, cursorX, row, character == "" and " " or character, colors.background, 1, colors.accent)
+        end
+      end
+    end
+    local hint = width < 50 and "Ctrl+Enter sends"
+      or "Enter newline  Ctrl+Enter send  Esc cancel  Shift+Ins paste"
+    text(gpu, left + 2, top + boxHeight - 2, hint, colors.muted, boxWidth - 4, colors.chat)
+
+    local name, _, char, code = app.event.pull()
+    if name == "interrupted" then
+      restoreAfterOverlay(app)
+      return nil
+    elseif name == "clipboard" and type(char) == "string" then
+      local pasted = char:gsub("\r\n", "\n"):gsub("\r", "\n")
+        :gsub("[%z\1-\8\11\12\14-\31\127]", "")
+      local available = maximumBytes - #buffer:text()
+      if available > 0 then
+        if #pasted > available then pasted = pasted:sub(1, available) end
+        buffer:insert(pasted)
+      end
+    elseif name == "key_down" then
+      if code == escape then
+        restoreAfterOverlay(app)
+        return nil
+      elseif code == keys.enter then
+        if app.keyboard.isControlDown() then
+          local value = buffer:text()
+          restoreAfterOverlay(app)
+          return value
+        elseif #buffer:text() < maximumBytes then
+          buffer:newline()
+        end
+      elseif code == keys.left then buffer:move(-1, 0)
+      elseif code == keys.right then buffer:move(1, 0)
+      elseif code == keys.up then buffer:move(0, -1)
+      elseif code == keys.down then buffer:move(0, 1)
+      elseif code == keys.home then buffer:home()
+      elseif code == keys["end"] then buffer:finish()
+      elseif code == keys.pageUp then buffer:page(-1, bodyHeight)
+      elseif code == keys.pageDown then buffer:page(1, bodyHeight)
+      elseif code == keys.back then buffer:backspace()
+      elseif code == keys.delete then buffer:delete()
+      elseif code == keys.tab then
+        if #buffer:text() + 2 <= maximumBytes then buffer:insert("  ") end
+      elseif char and char >= 32 and char <= 126 and #buffer:text() < maximumBytes then
+        buffer:insert(string.char(char))
+      end
+    end
+  end
+end
+
 function M.confirmDiff(app, before, after)
   local lines, offset, keys = patch.diff(before, after), 0, app.keyboard.keys
   local escape = keys.escape or 0x01
@@ -431,6 +521,35 @@ function M.confirmDiff(app, before, after)
       if code == keys.down then offset = math.min(math.max(0, #lines - available), offset + 1)
       elseif code == keys.up then offset = math.max(0, offset - 1)
       elseif code == keys.enter then restoreAfterOverlay(app); return false end
+    end
+  end
+end
+
+function M.confirmAction(app, title, detail)
+  local keys = app.keyboard.keys
+  local escape = keys.escape or 0x01
+  local lines = {}
+  appendWrapped(lines, detail, math.max(10, app.gpu.getResolution() - 12), colors.text)
+  while true do
+    M.draw(app)
+    local gpu, width, height = app.gpu, app.gpu.getResolution()
+    local boxWidth, boxHeight = math.max(12, width - 6), math.max(6, math.min(height - 4, #lines + 4))
+    local left, top = math.max(1, math.floor((width - boxWidth) / 2)), math.max(1, math.floor((height - boxHeight) / 2))
+    fill(gpu, left, top, boxWidth, boxHeight, colors.panel)
+    border(gpu, left, top, boxWidth, boxHeight, colors.separator, colors.panel)
+    text(gpu, left + 2, top, title, colors.accent, boxWidth - 4, colors.panel)
+    for index = 1, math.min(#lines, boxHeight - 3) do
+      text(gpu, left + 2, top + index, lines[index].text, lines[index].color, boxWidth - 4, colors.panel)
+    end
+    text(gpu, left + 2, top + boxHeight - 2, "Y approve  N or Esc cancel", colors.muted, boxWidth - 4, colors.panel)
+    local name, _, char, code = app.event.pull()
+    if name == "interrupted" then restoreAfterOverlay(app); return false end
+    if name == "key_down" then
+      if char == string.byte("y") or char == string.byte("Y") then restoreAfterOverlay(app); return true end
+      if char == string.byte("n") or char == string.byte("N") or code == escape then
+        restoreAfterOverlay(app)
+        return false
+      end
     end
   end
 end

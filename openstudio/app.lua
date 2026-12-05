@@ -2,6 +2,8 @@ local editorModule = require("openstudio.editor")
 local filesModule = require("openstudio.files")
 local runner = require("openstudio.runner")
 local aiModule = require("openstudio.ai")
+local agentModule = require("openstudio.agent")
+local json = require("openstudio.json")
 local ui = require("openstudio.ui")
 
 local M = {}
@@ -26,6 +28,8 @@ function M.run()
   if width < 24 or height < 8 then return nil, "Connect a screen with at least 24x8 characters." end
   local sidebarWidth = math.max(12, math.min(24, math.floor(width * 0.27)))
   local ai = aiModule.new(filesystem, serialization, internet)
+  local appSource = debug and debug.getinfo and debug.getinfo(1, "S").source or nil
+  local agent = agentModule.new(filesystem, appSource)
 
   local app = {
     gpu = gpu,
@@ -46,7 +50,8 @@ function M.run()
     chatOpen = false,
     chatMessages = {},
     chatScroll = 0,
-    ai = ai
+    ai = ai,
+    agent = agent
   }
 
   function app:fileList()
@@ -341,7 +346,7 @@ function M.run()
       return
     end
     local document = app:currentDocument()
-    local prompt = app:readPrompt("Message OpenStudio AI", "")
+    local prompt = ui.textArea(app, "MESSAGE OPENSTUDIO AI", "")
     if not prompt or not prompt:match("%S") then return end
     local editor = document and document.editor
     local diagnostic = editor and app.lastErrorPath == editor.path and app.lastError or nil
@@ -357,6 +362,154 @@ function M.run()
     app:setMessage("AI replied.")
   end
 
+  local function performAgent()
+    if not internet then
+      app:setMessage("The coding agent needs an Internet Card.", true)
+      return
+    end
+    if not app.ai:hasKey() then
+      app:setMessage("Choose SETUP in the chat pane before starting the agent.", true)
+      return
+    end
+    local request = ui.textArea(app, "OPENOS CODING AGENT - DESCRIBE THE TASK", "")
+    if not request or not request:match("%S") then return end
+
+    local document = app:currentDocument()
+    local contextPath = document and document.editor.path or app.directory
+    local source = document and document.editor:text() or ""
+    local diagnostic = document and app.lastErrorPath == document.editor.path and app.lastError or nil
+    local safeContextPath = agent:resolve(contextPath)
+    local context
+    if safeContextPath then
+      context = app.ai:context(safeContextPath, source, diagnostic)
+    else
+      context = "The active file is outside the agent's allowed /home scope and was not shared."
+    end
+    local listing = agent:performReadAction({action = "list", path = "/home"})
+    context = context:sub(1, 12000) ..
+      "\n--- allowed computer scope: /home (protected files omitted) ---\n" ..
+      (listing and listing.text or "Unable to list /home"):sub(1, 4000)
+    local history = {}
+    for _, message in ipairs(app.chatMessages) do
+      history[#history + 1] = {role = message.role, content = message.content}
+    end
+    local agentTaskAdded = false
+    local nextPrompt = request
+    saveChatMessage("user", "Agent task: " .. request)
+    local maxSteps = 8
+
+    local function toolResult(text)
+      text = tostring(text or "")
+      if #text > 10000 then text = text:sub(1, 10000) .. "\n[tool result truncated]" end
+      history[#history + 1] = {role = "user", content = "Tool result:\n" .. text}
+    end
+
+    for step = 1, maxSteps do
+      app:setMessage("Agent step " .. step .. "/" .. maxSteps .. ": asking model...")
+      ui.draw(app)
+      local answer, requestError = app.ai:ask("agent", nextPrompt, context, history)
+      if not answer then
+        saveChatMessage("assistant", "Agent stopped: " .. tostring(requestError))
+        app:setMessage(requestError, true)
+        return
+      end
+      if not agentTaskAdded then
+        history[#history + 1] = {role = "user", content = "Agent task: " .. request}
+        agentTaskAdded = true
+      end
+      history[#history + 1] = {role = "assistant", content = answer}
+      local action, parseError = agentModule.parseAction(answer, json)
+      if not action then
+        toolResult("Rejected model response: " .. tostring(parseError) ..
+          ". Return exactly one JSON object with a supported action.")
+        nextPrompt = "Your last response was not a supported JSON action. Correct it and return exactly one JSON object."
+      else
+        local prepared, prepareError = agent:prepare(action, app.directory)
+        if not prepared then
+          toolResult("Action rejected: " .. tostring(prepareError))
+          nextPrompt = "The action was rejected. Choose a valid action within the allowed /home scope."
+        elseif prepared.kind == "done" then
+          saveChatMessage("assistant", prepared.message)
+          app:setMessage("Agent task complete.")
+          return
+        elseif prepared.kind == "result" then
+          toolResult(prepared.text)
+          nextPrompt = "Continue the task using the tool result. Return exactly one next JSON action."
+        elseif prepared.kind == "mkdir" then
+          local approved = ui.confirmAction(app, "APPROVE DIRECTORY CREATION",
+            "Create " .. prepared.path .. "? Only directories under /home are allowed.")
+          if approved then
+            local created, createError = filesystem.makeDirectory(prepared.path)
+            toolResult(created and ("Created directory " .. prepared.path) or
+              ("Could not create directory: " .. tostring(createError)))
+          else
+            toolResult("User rejected directory creation: " .. prepared.path)
+          end
+          nextPrompt = "Continue the task using the tool result. Return exactly one next JSON action."
+        elseif prepared.kind == "write" then
+          local dirtyOpenFile = false
+          for _, openDocument in ipairs(app.documents) do
+            if openDocument.editor.path == prepared.path and openDocument.editor.dirty then
+              dirtyOpenFile = true
+              break
+            end
+          end
+          if dirtyOpenFile then
+            toolResult("Write rejected because the target has unsaved editor changes. Save or discard them first.")
+          elseif ui.confirmDiff(app, prepared.before, prepared.content) then
+            local wrote, writeError = editorModule.writeFile(filesystem, prepared.path, prepared.content)
+            if wrote then
+              for _, openDocument in ipairs(app.documents) do
+                if openDocument.editor.path == prepared.path then
+                  local updated = editorModule.new(prepared.path, prepared.content)
+                  updated.onChange = openDocument.editor.onChange
+                  openDocument.editor = updated
+                end
+              end
+              toolResult("User approved and saved " .. prepared.path)
+            else
+              toolResult("Write failed: " .. tostring(writeError))
+            end
+          else
+            toolResult("User rejected the proposed file change: " .. prepared.path)
+          end
+          nextPrompt = "Continue the task using the tool result. Return exactly one next JSON action."
+        elseif prepared.kind == "run" then
+          local dirtyOpenFile = false
+          for _, openDocument in ipairs(app.documents) do
+            if openDocument.editor.path == prepared.path and openDocument.editor.dirty then
+              dirtyOpenFile = true
+              break
+            end
+          end
+          if dirtyOpenFile then
+            toolResult("Run rejected because the file has unsaved editor changes. Save it first.")
+          elseif ui.confirmAction(app, "APPROVE RUNNING LUA PROGRAM",
+            "Run " .. prepared.path .. " with normal OpenOS permissions? It can access files, components, and the network.")
+          then
+            local result = runner.run(prepared.path)
+            if result.ok then
+              app.lastError, app.lastErrorPath = nil, nil
+              toolResult("Program succeeded.\nOutput:\n" .. table.concat(result.output, "\n"))
+            else
+              app.lastError, app.lastErrorPath = result.error, prepared.path
+              toolResult("Program failed at line " .. tostring(result.line or "?") .. ":\n" ..
+                tostring(result.error) .. "\nOutput:\n" .. table.concat(result.output, "\n"))
+            end
+            app:showText(result.ok and "AGENT PROGRAM OUTPUT" or "AGENT PROGRAM ERROR",
+              table.concat(result.output, "\n") .. (result.error and "\n\n" .. result.error or ""))
+          else
+            toolResult("User rejected running " .. prepared.path)
+          end
+          nextPrompt = "Continue the task using the tool result. Diagnose errors and propose fixes as needed. Return exactly one next JSON action."
+        end
+      end
+    end
+    saveChatMessage("assistant", "Agent paused after " .. maxSteps ..
+      " actions to keep the run bounded. Ask it to continue when ready.")
+    app:setMessage("Agent paused at the 8-action limit.")
+  end
+
   local function performPatch()
     local document = app:currentDocument()
     if not document then app:setMessage("Open a file before proposing a patch.", true); return end
@@ -365,7 +518,7 @@ function M.run()
       app:setMessage("Choose SETUP in the chat pane before requesting a patch.", true)
       return
     end
-    local prompt = app:readPrompt("Describe the code change to propose", "")
+    local prompt = ui.textArea(app, "DESCRIBE THE CODE CHANGE", "")
     if not prompt or not prompt:match("%S") then return end
     local context = app.ai:context(document.editor.path, document.editor:text())
     app:setMessage("Preparing an approved patch...")
@@ -417,6 +570,7 @@ function M.run()
     for _, button in ipairs(app.chatButtons) do
       if y == button.y and x >= button.x1 and x <= button.x2 then
         if button.action == "ask" then sendChat()
+        elseif button.action == "agent" then performAgent()
         elseif button.action == "patch" then performPatch()
         elseif button.action == "setup" or button.action == "cfg" then configureAI()
         elseif button.action == "close" then
