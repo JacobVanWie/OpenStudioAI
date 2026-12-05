@@ -7,6 +7,7 @@ local runner = require("openstudio.runner")
 local files = require("openstudio.files")
 local patch = require("openstudio.patch")
 local agentModule = require("openstudio.agent")
+local githubModule = require("openstudio.github")
 
 local function equal(actual, expected, message)
   assert(actual == expected, (message or "values differ") .. ": " .. tostring(actual) .. " ~= " .. tostring(expected))
@@ -161,6 +162,11 @@ assert(not localAgent:prepare({action = "run", path = "/home/project/notes.txt"}
 local parsedAgentAction = assert(agentModule.parseAction('```json\n{"action":"read","path":"/home/project/main.lua"}\n```', json))
 equal(parsedAgentAction.action, "read")
 assert(not agentModule.parseAction("not json", json))
+equal(githubModule.encodeBase64("OpenAI"), "T3BlbkFJ")
+equal(githubModule.decodeBase64("T3BlbkFJ"), "OpenAI")
+assert(not githubModule.safeRelative("../private.lua"))
+assert(not githubModule.safeRelative(".env"))
+assert(githubModule.safeRelative(".github/workflows/check.yml"))
 
 local captured = {}
 local runOk = runner.run("tests/fixtures/ok.lua", function(line) captured[#captured + 1] = line end)
@@ -355,6 +361,11 @@ ui.draw(renderApp)
 local renderedCalls = gpuCalls
 ui.draw(renderApp)
 equal(gpuCalls, renderedCalls, "unchanged frames should not repaint the screen")
+local hasGitHubSync = false
+for _, button in ipairs(renderApp.buttons) do
+  if button.action == "sync" then hasGitHubSync = true end
+end
+assert(hasGitHubSync, "the main toolbar should expose GitHub sync")
 equal(drawnCells["4:27"], ui.colors.text, "the cursor should use its selected-cell background")
 equal(drawnCells["5:27"], ui.colors.background, "cursor highlighting must not leak to the next line")
 local chatRenderApp = {
@@ -433,7 +444,10 @@ assert(gpuCalls > 0, "the native GPU renderer should draw and restore the screen
 assert(table.concat(renderedText, "\n"):find("Xprint", 1, true), "clicking a file and typing should render the active editor")
 assert(table.concat(renderedText, "\n"):find("paste", 1, true), "clipboard events should paste into the active editor")
 assert(table.concat(renderedText, "\n"):find("AI CHAT", 1, true), "the AI toolbar action should open the chat sidebar")
+assert(table.concat(renderedText, "\n"):find("GitHub sync requires an Internet Card", 1, true),
+  "the GitHub sync toolbar action should explain offline behavior")
 
 dofile("tests/installer.lua")
+dofile("tests/github.lua")
 
 print("OpenStudio AI smoke tests passed.")

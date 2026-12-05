@@ -14,6 +14,7 @@ local files = {
   "openstudio/agent.lua",
   "openstudio/editor.lua",
   "openstudio/files.lua",
+  "openstudio/github.lua",
   "openstudio/json.lua",
   "openstudio/lexer.lua",
   "openstudio/patch.lua",

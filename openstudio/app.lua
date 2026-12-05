@@ -3,6 +3,7 @@ local filesModule = require("openstudio.files")
 local runner = require("openstudio.runner")
 local aiModule = require("openstudio.ai")
 local agentModule = require("openstudio.agent")
+local githubModule = require("openstudio.github")
 local json = require("openstudio.json")
 local ui = require("openstudio.ui")
 
@@ -30,6 +31,7 @@ function M.run()
   local ai = aiModule.new(filesystem, serialization, internet)
   local appSource = debug and debug.getinfo and debug.getinfo(1, "S").source or nil
   local agent = agentModule.new(filesystem, appSource)
+  local github = githubModule.new(filesystem, serialization, internet)
 
   local app = {
     gpu = gpu,
@@ -51,7 +53,8 @@ function M.run()
     chatMessages = {},
     chatScroll = 0,
     ai = ai,
-    agent = agent
+    agent = agent,
+    github = github
   }
 
   function app:fileList()
@@ -323,6 +326,158 @@ function M.run()
     else app:setMessage("AI settings saved without an API key.") end
   end
 
+  local function replaceOpenDocument(path, content)
+    for _, document in ipairs(app.documents) do
+      if document.editor.path == path then
+        local updated = editorModule.new(path, content)
+        updated.onChange = document.editor.onChange
+        document.editor = updated
+      end
+    end
+    if app.lastErrorPath == path then app.lastError, app.lastErrorPath = nil, nil end
+  end
+
+  local function isSettingsPath(path)
+    path = filesystem.canonical(path)
+    local settingsDirectory = "/home/.openstudio-ai"
+    return path == settingsDirectory or path:sub(1, #settingsDirectory + 1) == settingsDirectory .. "/"
+  end
+
+  local function syncGitHub()
+    if not internet then
+      app:setMessage("GitHub sync requires an Internet Card.", true)
+      return
+    end
+    local repo = app:readPrompt("GitHub repository (owner/name)", github.config.repo)
+    if not repo then return end
+    local branch = app:readPrompt("Existing Git branch", github.config.branch or "main")
+    if not branch then return end
+    local token = app:readPrompt("Fine-grained GitHub token (blank keeps; DELETE removes)", "", true)
+    if token == nil then return end
+    local configured, configureError = github:configure(repo, branch, token)
+    if not configured then app:setMessage(configureError, true); return end
+    repo, branch = github.config.repo, github.config.branch
+
+    local action = app:readPrompt("GitHub sync action: PULL or PUSH", "PULL")
+    if not action then return end
+    action = action:upper()
+    if action ~= "PULL" and action ~= "PUSH" then
+      app:setMessage("Choose PULL or PUSH.", true)
+      return
+    end
+    if action == "PUSH" and not github:hasToken() then
+      app:setMessage("PUSH requires a GitHub token with Contents write permission.", true)
+      return
+    end
+
+    local repositoryName = repo:match("/([^/]+)$")
+    local defaultRoot = app.directory ~= "/home" and app.directory or "/home/" .. repositoryName
+    local rootInput = app:readPrompt("Local project directory under /home", defaultRoot)
+    if not rootInput then return end
+    if rootInput:sub(1, 1) ~= "/" then rootInput = filesystem.concat("/home", rootInput) end
+    local root, rootError = github:validateRoot(rootInput, action == "PUSH")
+    if not root then app:setMessage(rootError, true); return end
+
+    if action == "PULL" then
+      local remoteFiles, listError = github:listRemoteFiles()
+      if not remoteFiles then app:setMessage(listError, true); return end
+      if #remoteFiles == 0 then app:setMessage("No supported text files found in the repository."); return end
+      if not filesystem.isDirectory(root) then
+        if not ui.confirmAction(app, "CREATE LOCAL PROJECT FOLDER", "Create " .. root .. " under /home?") then
+          app:setMessage("GitHub pull cancelled.")
+          return
+        end
+        local made, makeError = filesystem.makeDirectory(root)
+        if not made and not filesystem.isDirectory(root) then
+          app:setMessage("Could not create " .. root .. ": " .. tostring(makeError), true)
+          return
+        end
+      end
+      local applied, unchanged, skipped = 0, 0, 0
+      for index, file in ipairs(remoteFiles) do
+        app:setMessage("Downloading GitHub file " .. index .. "/" .. #remoteFiles .. ": " .. file.path)
+        ui.draw(app)
+        local content, downloadError = github:downloadFile(file.path)
+        if not content then app:setMessage(downloadError, true); return end
+        local target = filesystem.canonical(filesystem.concat(root, file.path))
+        if target ~= root and target:sub(1, #root + 1) ~= root .. "/" then
+          app:setMessage("Rejected unsafe GitHub path: " .. file.path, true)
+          return
+        end
+        if filesystem.isDirectory(target) then
+          skipped = skipped + 1
+        else
+          local current = ""
+          if filesystem.exists(target) then
+            local readError
+            current, readError = editorModule.readFile(filesystem, target)
+            if not current then app:setMessage("Could not read " .. target .. ": " .. tostring(readError), true); return end
+          end
+          if current == content then
+            unchanged = unchanged + 1
+          else
+            local dirty = false
+            for _, document in ipairs(app.documents) do
+              if document.editor.path == target and document.editor.dirty then dirty = true; break end
+            end
+            if dirty then
+              skipped = skipped + 1
+            elseif ui.confirmDiff(app, current, content, "PULL FROM GITHUB: " .. file.path) then
+              local parent = filesystem.path(target)
+              local made, makeError = filesystem.makeDirectory(parent)
+              if not made and not filesystem.isDirectory(parent) then
+                app:setMessage("Could not create " .. parent .. ": " .. tostring(makeError), true)
+                return
+              end
+              local wrote, writeError = editorModule.writeFile(filesystem, target, content)
+              if not wrote then app:setMessage("Could not write " .. target .. ": " .. tostring(writeError), true); return end
+              replaceOpenDocument(target, content)
+              applied = applied + 1
+            else
+              skipped = skipped + 1
+            end
+          end
+        end
+      end
+      app:setMessage("GitHub pull finished: " .. applied .. " applied, " .. unchanged ..
+        " unchanged, " .. skipped .. " skipped.")
+      return
+    end
+
+    local localFiles, scanError = github:localFiles(root)
+    if not localFiles then app:setMessage(scanError, true); return end
+    if #localFiles == 0 then app:setMessage("No supported text files found in " .. root .. "."); return end
+    for _, file in ipairs(localFiles) do
+      for _, document in ipairs(app.documents) do
+        if document.editor.path == file.localPath and document.editor.dirty then
+          app:setMessage("Save the open file before pushing it to GitHub: " .. file.path, true)
+          return
+        end
+      end
+    end
+    local uploaded, unchanged, skipped = 0, 0, 0
+    for index, file in ipairs(localFiles) do
+      app:setMessage("Checking GitHub file " .. index .. "/" .. #localFiles .. ": " .. file.path)
+      ui.draw(app)
+      local remote, remoteError = github:remoteFile(file.path)
+      if remoteError then app:setMessage(remoteError, true); return end
+      if remote and remote.content == file.content then
+        unchanged = unchanged + 1
+      else
+        local before = remote and remote.content or ""
+        if ui.confirmDiff(app, before, file.content, "PUSH TO GITHUB: " .. file.path) then
+          local saved, uploadError = github:uploadFile(file.path, file.content, remote and remote.sha)
+          if not saved then app:setMessage(uploadError, true); return end
+          uploaded = uploaded + 1
+        else
+          skipped = skipped + 1
+        end
+      end
+    end
+    app:setMessage("GitHub push finished: " .. uploaded .. " uploaded, " .. unchanged ..
+      " unchanged, " .. skipped .. " skipped.")
+  end
+
   local function saveChatMessage(role, content)
     content = tostring(content or "")
     if #content > 6000 then content = content:sub(1, 5970) .. "\n[message shortened to fit local memory]" end
@@ -352,7 +507,9 @@ function M.run()
     local diagnostic = editor and app.lastErrorPath == editor.path and app.lastError or nil
     local path = editor and editor.path or app.directory
     local source = editor and editor:text() or ""
-    local context = app.ai:context(path, source, diagnostic)
+    local context = isSettingsPath(path)
+      and "The active file is protected local settings and was not included."
+      or app.ai:context(path, source, diagnostic)
     app:setMessage("AI is thinking...")
     ui.draw(app)
     local answer, reason = app.ai:ask("chat", prompt, context, app.chatMessages)
@@ -510,6 +667,10 @@ function M.run()
   local function performPatch()
     local document = app:currentDocument()
     if not document then app:setMessage("Open a file before proposing a patch.", true); return end
+    if isSettingsPath(document.editor.path) then
+      app:setMessage("Protected OpenStudio settings cannot be sent for an AI patch.", true)
+      return
+    end
     if not internet then app:setMessage("AI is unavailable offline.", true); return end
     if not app.ai:hasKey() then
       app:setMessage("Choose SETUP in the chat pane before requesting a patch.", true)
@@ -555,6 +716,7 @@ function M.run()
           local ok, reason = app:saveCurrent()
           if not ok then app:setMessage(reason, true) end
         elseif button.action == "run" then performRun()
+        elseif button.action == "sync" then syncGitHub()
         elseif button.action == "ai" then
           app.chatOpen = not app.chatOpen
           app:setMessage(app.chatOpen and "AI chat opened." or "AI chat closed.")
@@ -650,6 +812,8 @@ function M.run()
         app:setMessage(app.chatOpen and "AI chat opened." or "AI chat closed.")
       elseif code == keys.q then
         if app:saveIfDirty() then app.running = false end
+      elseif code == keys.g then
+        syncGitHub()
       end
       return
     end

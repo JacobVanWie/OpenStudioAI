@@ -196,7 +196,7 @@ function M.draw(app)
   local aiLabel = app.chatOpen and (compact and "C" or "CHAT") or "AI"
   local labels = compact
     and {{"O", "open"}, {"S", "save"}, {"R", "run"}, {aiLabel, "ai"}, {"X", "quit"}}
-    or {{"OPEN", "open"}, {"SAVE", "save"}, {"RUN", "run"}, {aiLabel, "ai"}, {"QUIT", "quit"}}
+    or {{"OPEN", "open"}, {"SAVE", "save"}, {"RUN", "run"}, {aiLabel, "ai"}, {"SYNC", "sync"}, {"QUIT", "quit"}}
   local requiredWidth = 0
   for _, item in ipairs(labels) do requiredWidth = requiredWidth + #("[" .. item[1] .. "]") + 1 end
   local x = compact and 7 or math.max(17, width - requiredWidth + 1)
@@ -507,12 +507,12 @@ function M.textArea(app, label, initial)
   end
 end
 
-function M.confirmDiff(app, before, after)
+function M.confirmDiff(app, before, after, title)
   local lines, offset, keys = patch.diff(before, after), 0, app.keyboard.keys
   local escape = keys.escape or 0x01
   while true do
     M.draw(app)
-    local available = drawBox(app, "PROPOSED CHANGE - y applies, n rejects", lines, offset)
+    local available = drawBox(app, title or "PROPOSED CHANGE - y applies, n rejects", lines, offset)
     local name, _, char, code = app.event.pull()
     if name == "interrupted" then restoreAfterOverlay(app); return false end
     if name == "key_down" then
