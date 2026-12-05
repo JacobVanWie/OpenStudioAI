@@ -22,6 +22,7 @@ end
 
 local function openFile(path, mode)
   path = canonical(path)
+  if path:sub(1, 5) == "/tmp/" then return nil, "not enough space" end
   if mode == "w" then
     local buffer = ""
     return {
@@ -56,6 +57,13 @@ local filesystem = {
   isDirectory = function(path) return directories[canonical(path)] == true end,
   makeDirectory = makeDirectory,
   open = openFile,
+  rename = function(oldPath, newPath)
+    oldPath, newPath = canonical(oldPath), canonical(newPath)
+    if not files[oldPath] then return nil, "missing source" end
+    if files[newPath] then return nil, "destination exists" end
+    files[newPath], files[oldPath] = files[oldPath], nil
+    return true
+  end,
   remove = function(path)
     path = canonical(path)
     files[path], directories[path] = nil, nil
@@ -103,6 +111,13 @@ for _, module in ipairs({
 }) do
   assert(files["/usr/lib/openstudio/" .. module], module .. " should be installed")
 end
-assert(not directories["/tmp/openstudio-ai-install"], "installer should clean its staging directory")
+assert(not directories["/tmp/openstudio-ai-install"], "installer should not create a staging directory")
+local installedUi = files["/usr/lib/openstudio/ui.lua"]
+assert(installedUi, "UI module should be installed without using /tmp")
+files["/usr/lib/openstudio/ui.lua"] = "previous version"
+dofile("install.lua")
+assert(files["/usr/lib/openstudio/ui.lua"] == installedUi, "installer should replace existing files")
+assert(not files["/usr/lib/openstudio/ui.lua.openstudio-part"], "temporary download should be renamed away")
+assert(not files["/usr/lib/openstudio/ui.lua.openstudio-backup"], "successful upgrades should remove backups")
 
 print("Installer smoke test passed.")
