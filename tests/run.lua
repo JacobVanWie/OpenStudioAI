@@ -89,13 +89,19 @@ assert(runError.error:find("expected test failure", 1, true))
 
 local ai = require("openstudio.ai")
 local stored, requestHeaders, requestBody = {["/home/helper.lua"] = "return 3"}, nil, nil
+local directories = {["/home"] = true, ["/home/.openstudio-ai"] = true}
 local fakeFilesystem = {
-  exists = function(path) return stored[path] ~= nil end,
-  isDirectory = function() return false end,
+  exists = function(path) return stored[path] ~= nil or directories[path] == true end,
+  isDirectory = function(path) return directories[path] == true end,
   path = function(path) return path:match("^(.*)/[^/]*$") .. "/" end,
   concat = function(path, child) return path .. child end,
-  makeDirectory = function() return true end,
+  makeDirectory = function(path)
+    if directories[path] then return nil, "already exists" end
+    directories[path] = true
+    return true
+  end,
   open = function(path, mode)
+    if directories[path] then return nil, "is a directory" end
     if mode == "w" then
       local buffer = ""
       return {
@@ -136,7 +142,8 @@ local internet = {
 }
 local aiClient = ai.new(fakeFilesystem, serialization, internet)
 assert(aiClient:configure("openai-compatible", "https://example.test/v1/chat/completions", "model-x", "test-secret"))
-assert(stored["/home/.openstudio-ai"]:find("test-secret", 1, true), "API key should persist in local settings")
+assert(stored["/home/.openstudio-ai/settings"]:find("test-secret", 1, true),
+  "API key should persist in a settings file inside the config directory")
 local restoredAI = ai.new(fakeFilesystem, serialization, internet)
 assert(restoredAI:hasKey(), "saved API key should load after restart")
 assert(restoredAI:configure("openai-compatible", "https://example.test/v1/chat/completions", "model-x", ""))

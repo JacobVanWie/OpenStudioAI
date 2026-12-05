@@ -53,7 +53,7 @@ The app validates that endpoints start with HTTPS. A local server that only expo
 
 ## Keys, privacy, and cost
 
-- The API key is masked during entry and stored in plain text with the provider name, endpoint, and model ID in `/home/.openstudio-ai`. This is not encrypted. Anyone who can read the file can use the key; secure the computer and revoke the key if its storage is exposed.
+- The API key is masked during entry and stored in plain text with the provider name, endpoint, and model ID in `/home/.openstudio-ai/settings`. This is not encrypted. Anyone who can read the file can use the key; secure the computer and revoke the key if its storage is exposed.
 - Use **CFG** to change provider settings. Leave the key prompt blank to keep the current saved key, or enter `DELETE` to remove it from local settings.
 - Chat requests include your prompt, recent chat turns, and the active file's source. Up to three literal `require("module")` dependencies beside that file and a relevant captured runtime error may also be sent.
 - Review the provider's data-retention and privacy terms before sending code. Never paste an API key into chat or source code.
