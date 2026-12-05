@@ -143,13 +143,26 @@ local answer = aiClient:ask("debug", "diagnose", context)
 equal(answer, "mock answer")
 equal(requestHeaders.Authorization, "Bearer test-secret")
 assert(requestBody:find("runtime error", 1, true))
+answer = aiClient:ask("chat", "follow-up", context, {
+  {role = "user", content = "Earlier question"},
+  {role = "assistant", content = "Earlier answer"}
+})
+equal(answer, "mock answer")
+local chatRequest = json.decode(requestBody)
+equal(chatRequest.messages[2].content, "Earlier question")
+equal(chatRequest.messages[3].role, "assistant")
+equal(chatRequest.messages[4].content:find("follow-up", 1, true) ~= nil, true)
 
-local gpuCalls, renderedText, eventIndex = 0, {}, 0
+local gpuCalls, renderedText, eventIndex, currentBackground, drawnCells, controlDown = 0, {}, 0, 0, {}, false
 local gpu = {
   getResolution = function() return 80, 25 end,
   setForeground = function() gpuCalls = gpuCalls + 1 end,
-  setBackground = function() gpuCalls = gpuCalls + 1 end,
-  set = function(_, _, value) gpuCalls = gpuCalls + 1; renderedText[#renderedText + 1] = value end,
+  setBackground = function(color) gpuCalls = gpuCalls + 1; currentBackground = color end,
+  set = function(x, y, value)
+    gpuCalls = gpuCalls + 1
+    renderedText[#renderedText + 1] = value
+    for offset = 1, #value do drawnCells[y .. ":" .. (x + offset - 1)] = currentBackground end
+  end,
   fill = function() gpuCalls = gpuCalls + 1 end
 }
 local ui = require("openstudio.ui")
@@ -167,24 +180,57 @@ local promptApp = {
 equal(ui.prompt(promptApp, "Escape should cancel", ""), nil)
 equal(ui.confirmDiff(promptApp, "old", "new"), false)
 ui.showText(promptApp, "Modal smoke test", "A result line")
+local highlightedEditor = editor.new("/home/highlight.lua", "return 1\nprint('next line')")
+local renderApp = {
+  gpu = gpu,
+  documents = {{editor = highlightedEditor}},
+  active = 1,
+  directory = "/home",
+  fileList = function() return {} end,
+  currentEditor = function(self) return self.documents[self.active].editor end
+}
+ui.draw(renderApp)
+local renderedCalls = gpuCalls
+ui.draw(renderApp)
+equal(gpuCalls, renderedCalls, "unchanged frames should not repaint the screen")
+equal(drawnCells["4:27"], ui.colors.text, "the cursor should use its selected-cell background")
+equal(drawnCells["5:27"], ui.colors.background, "cursor highlighting must not leak to the next line")
+local chatRenderApp = {
+  gpu = gpu,
+  documents = {},
+  active = 0,
+  directory = "/home",
+  chatOpen = true,
+  internetAvailable = false,
+  chatMessages = {},
+  ai = {hasKey = function() return false end},
+  fileList = function() return {} end,
+  currentEditor = function() return nil end
+}
+ui.draw(chatRenderApp)
+assert(table.concat(renderedText, "\n"):find("AI CHAT", 1, true))
+assert(table.concat(renderedText, "\n"):find("api.openai.com", 1, true))
 package.preload.component = function()
   return {gpu = gpu, isAvailable = function() return false end}
 end
 package.preload.event = function()
   local events = {
     {"touch", "screen", 1, 5, 0, "player"},
-    {"key_down", "keyboard", string.byte("X"), 45, "player"},
+    {"key_down", "keyboard", string.byte("X"), 45, "player", false},
+    {"touch", "screen", 70, 1, 0, "player"},
+    {"key_down", "keyboard", string.byte("I"), 73, "player", true},
     {"interrupted"}
   }
   return {
     pull = function()
       eventIndex = eventIndex + 1
+      controlDown = events[eventIndex][6] == true
       return table.unpack(events[eventIndex])
     end
   }
 end
 package.preload.keyboard = function()
-  return {keys = {}, isControlDown = function() return false end}
+  return {keys = {i = 73}, isControlDown = function() return controlDown end}
 end
 package.preload.filesystem = function()
   local source = "print('hello')"
@@ -221,6 +267,7 @@ local app = require("openstudio.app")
 equal(app.run(), true)
 assert(gpuCalls > 0, "the native GPU renderer should draw and restore the screen")
 assert(table.concat(renderedText, "\n"):find("Xprint", 1, true), "clicking a file and typing should render the active editor")
+assert(table.concat(renderedText, "\n"):find("AI CHAT", 1, true), "the AI toolbar action should open the chat sidebar")
 
 dofile("tests/installer.lua")
 

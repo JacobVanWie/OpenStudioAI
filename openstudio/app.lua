@@ -39,6 +39,10 @@ function M.run()
     message = internet and "Offline-ready; AI needs an API key." or "Offline mode; no Internet card is available.",
     errorLine = nil,
     running = true,
+    internetAvailable = internet ~= nil,
+    chatOpen = false,
+    chatMessages = {},
+    chatScroll = 0,
     ai = aiModule.new(filesystem, serialization, internet)
   }
 
@@ -287,66 +291,100 @@ function M.run()
       (result.error or "Program completed without errors."))
   end
 
-  local function performAI()
+  local function configureAI()
+    if not internet then
+      app:setMessage("AI needs an Internet Card; offline editing and execution remain available.", true)
+      return
+    end
+    local provider = app:readPrompt("Provider: openai-compatible or anthropic", app.ai.config.provider)
+    if not provider then return end
+    local endpointHint = provider == "anthropic"
+      and "https://api.anthropic.com/v1/messages"
+      or "https://api.openai.com/v1/chat/completions"
+    local endpointDefault = provider == app.ai.config.provider and app.ai.config.endpoint ~= ""
+      and app.ai.config.endpoint or endpointHint
+    local endpoint = app:readPrompt("HTTPS API endpoint (not the key)", endpointDefault)
+    if not endpoint then return end
+    local model = app:readPrompt("Exact model ID from your provider", app.ai.config.model)
+    if not model then return end
+    local key = app:readPrompt("API key (kept in memory only)", "", true)
+    if not key then return end
+    local ok, reason = app.ai:configure(provider, endpoint, model, key)
+    if not ok then app:setMessage(reason or "Could not save AI settings.", true)
+    else app:setMessage("AI connected. The key stays in memory until you exit.") end
+  end
+
+  local function saveChatMessage(role, content)
+    content = tostring(content or "")
+    if #content > 6000 then content = content:sub(1, 5970) .. "\n[message shortened to fit local memory]" end
+    app.chatMessages[#app.chatMessages + 1] = {role = role, content = content}
+    local total = 0
+    for _, message in ipairs(app.chatMessages) do total = total + #message.content end
+    while #app.chatMessages > 8 or total > 12000 do
+      local removed = table.remove(app.chatMessages, 1)
+      total = total - #removed.content
+    end
+    app.chatScroll = 0
+  end
+
+  local function sendChat()
+    if not internet then
+      app:setMessage("AI is unavailable offline; editing and execution still work.", true)
+      return
+    end
+    if not app.ai:hasKey() then
+      app:setMessage("Choose SETUP in the chat pane before sending a message.", true)
+      return
+    end
     local document = app:currentDocument()
-    if not document then app:setMessage("Open a file before asking AI.", true); return end
-    if not internet then app:setMessage("AI is unavailable offline; editing and execution still work.", true); return end
-    local configure = not app.ai:hasKey()
-    if not configure then
-      local answer = app:readPrompt("Change AI provider, endpoint, model, or key? y/n", "n")
-      if not answer then return end
-      configure = answer:lower() == "y"
-    end
-    if configure then
-      local provider = app:readPrompt("Provider: openai-compatible or anthropic", app.ai.config.provider)
-      if not provider then return end
-      local endpointHint = provider == "anthropic" and "https://api.anthropic.com/v1/messages" or "https://your-provider.example/v1/chat/completions"
-      local endpointDefault = provider == app.ai.config.provider and app.ai.config.endpoint ~= "" and app.ai.config.endpoint or endpointHint
-      local endpoint = app:readPrompt("HTTPS API endpoint", endpointDefault)
-      if not endpoint then return end
-      local model = app:readPrompt("Model name", app.ai.config.model)
-      if not model then return end
-      local key = app:readPrompt("API key (held only in memory)", "", true)
-      if not key then return end
-      local ok, reason = app.ai:configure(provider, endpoint, model, key)
-      if not ok then app:setMessage(reason or "Could not save AI settings.", true); return end
-    end
-
-    local task = app:readPrompt("AI action: explain / review / generate / debug / patch", "explain")
-    if not task then return end
-    task = task:lower()
-    if task ~= "explain" and task ~= "review" and task ~= "generate" and task ~= "debug" and task ~= "patch" then
-      app:setMessage("Choose explain, review, generate, debug, or patch.", true); return
-    end
-    local prompt = app:readPrompt("What should the assistant do?", task == "debug" and "Diagnose the last runtime error" or "")
-    if not prompt then return end
-    local diagnostic = task == "debug" and
-      (app.lastErrorPath == document.editor.path and app.lastError or "No captured runtime error is available for this file.") or nil
-    local context = app.ai:context(document.editor.path, document.editor:text(), diagnostic)
-    app:setMessage("Contacting configured AI backend...")
-    local answer, reason = app.ai:ask(task, prompt, context)
+    local prompt = app:readPrompt("Message OpenStudio AI", "")
+    if not prompt or not prompt:match("%S") then return end
+    local editor = document and document.editor
+    local diagnostic = editor and app.lastErrorPath == editor.path and app.lastError or nil
+    local path = editor and editor.path or app.directory
+    local source = editor and editor:text() or ""
+    local context = app.ai:context(path, source, diagnostic)
+    app:setMessage("AI is thinking...")
+    ui.draw(app)
+    local answer, reason = app.ai:ask("chat", prompt, context, app.chatMessages)
     if not answer then app:setMessage(reason, true); return end
+    saveChatMessage("user", prompt)
+    saveChatMessage("assistant", answer)
+    app:setMessage("AI replied.")
+  end
 
-    if task == "patch" then
-      if #answer > editorModule.MAX_FILE_BYTES then app:setMessage("Proposed file exceeds the 32 KiB editor limit.", true); return end
-      local approved = app:confirmDiff(document.editor:text(), answer)
-      if approved then
-        document.editor.lines = (function()
-          local result = {}
-          for line in (answer:gsub("\r\n", "\n") .. "\n"):gmatch("(.-)\n") do result[#result + 1] = line end
-          if #result > 1 and result[#result] == "" and answer:sub(-1) == "\n" then result[#result] = nil end
-          return #result > 0 and result or {""}
-        end)()
-        document.editor.x = 1
-        document.editor.y = 1
-        document.editor:markDirty()
-        app:setMessage("Proposed replacement applied to the editor; save to write it to disk.")
-      else
-        app:setMessage("Proposed change rejected.")
-      end
+  local function performPatch()
+    local document = app:currentDocument()
+    if not document then app:setMessage("Open a file before proposing a patch.", true); return end
+    if not internet then app:setMessage("AI is unavailable offline.", true); return end
+    if not app.ai:hasKey() then
+      app:setMessage("Choose SETUP in the chat pane before requesting a patch.", true)
+      return
+    end
+    local prompt = app:readPrompt("Describe the code change to propose", "")
+    if not prompt or not prompt:match("%S") then return end
+    local context = app.ai:context(document.editor.path, document.editor:text())
+    app:setMessage("Preparing an approved patch...")
+    ui.draw(app)
+    local answer, reason = app.ai:ask("patch", prompt, context)
+    if not answer then app:setMessage(reason, true); return end
+    if #answer > editorModule.MAX_FILE_BYTES then
+      app:setMessage("Proposed file exceeds the 32 KiB editor limit.", true)
+      return
+    end
+    local approved = app:confirmDiff(document.editor:text(), answer)
+    if approved then
+      document.editor.lines = (function()
+        local result = {}
+        for line in (answer:gsub("\r\n", "\n") .. "\n"):gmatch("(.-)\n") do result[#result + 1] = line end
+        if #result > 1 and result[#result] == "" and answer:sub(-1) == "\n" then result[#result] = nil end
+        return #result > 0 and result or {""}
+      end)()
+      document.editor.x, document.editor.y = 1, 1
+      document.editor:markDirty()
+      app:setMessage("Approved patch is in the editor; save to write it to disk.")
     else
-      app:showText("AI " .. task:upper(), answer)
-      app:setMessage("AI response received.")
+      app:setMessage("Proposed change rejected.")
     end
   end
 
@@ -363,9 +401,23 @@ function M.run()
           local ok, reason = app:saveCurrent()
           if not ok then app:setMessage(reason, true) end
         elseif button.action == "run" then performRun()
-        elseif button.action == "ai" then performAI()
+        elseif button.action == "ai" then
+          app.chatOpen = not app.chatOpen
+          app:setMessage(app.chatOpen and "AI chat opened." or "AI chat closed.")
         elseif button.action == "quit" then
           if app:saveIfDirty() then app.running = false end
+        end
+        return
+      end
+    end
+    for _, button in ipairs(app.chatButtons) do
+      if y == button.y and x >= button.x1 and x <= button.x2 then
+        if button.action == "ask" then sendChat()
+        elseif button.action == "patch" then performPatch()
+        elseif button.action == "setup" or button.action == "cfg" then configureAI()
+        elseif button.action == "close" then
+          app.chatOpen = false
+          app:setMessage("AI chat closed.")
         end
         return
       end
@@ -418,6 +470,9 @@ function M.run()
       elseif code == keys.r then performRun()
       elseif code == keys.w then
         if app.active > 0 then app:closeTab(app.active) end
+      elseif code == keys.i then
+        app.chatOpen = not app.chatOpen
+        app:setMessage(app.chatOpen and "AI chat opened." or "AI chat closed.")
       elseif code == keys.q then
         if app:saveIfDirty() then app.running = false end
       end
@@ -440,6 +495,16 @@ function M.run()
   end
 
   local function dispatchScroll(x, direction)
+    if app.chatOpen then
+      local width = gpu.getResolution()
+      local chatWidth = width >= 64 and math.max(21, math.min(30, math.floor(width * 0.31))) or width
+      if width < 64 or x >= width - chatWidth + 1 then
+        local visible = math.max(1, height - (width < 64 and 7 or 8))
+        local maximum = math.max(0, #(app.chatLines or {}) - visible)
+        app.chatScroll = math.max(0, math.min(maximum, (app.chatScroll or 0) + direction))
+        return
+      end
+    end
     if x > sidebarWidth then return end
     local entries = app:fileList()
     if not entries then return end

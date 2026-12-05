@@ -17,6 +17,7 @@ local colors = {
 }
 
 local lastForeground, lastBackground
+local frameRows
 
 local function fg(gpu, color)
   if lastForeground ~= color then
@@ -32,41 +33,158 @@ local function bg(gpu, color)
   end
 end
 
+local function addCommand(y, command)
+  local row = frameRows[y]
+  if not row then
+    row = {}
+    frameRows[y] = row
+  end
+  row[#row + 1] = command
+end
+
 local function fill(gpu, x, y, width, height, color)
   if width < 1 or height < 1 then return end
+  if frameRows then
+    for row = math.max(1, y), y + height - 1 do
+      addCommand(row, {kind = "fill", x = x, width = width, color = color})
+    end
+    return
+  end
   bg(gpu, color)
   gpu.fill(x, y, width, height, " ")
+end
+
+local function drawText(gpu, x, y, value, color, back)
+  local previousBackground = lastBackground
+  if back then bg(gpu, back) end
+  fg(gpu, color or colors.text)
+  gpu.set(x, y, value)
+  if back and previousBackground and previousBackground ~= back then bg(gpu, previousBackground) end
 end
 
 local function text(gpu, x, y, value, color, width, back)
   if y < 1 or x < 1 or width < 1 then return end
   value = tostring(value or "")
   if #value > width then value = value:sub(1, width) end
-  if back then bg(gpu, back) end
-  fg(gpu, color or colors.text)
-  gpu.set(x, y, value)
+  if frameRows then
+    addCommand(y, {kind = "text", x = x, value = value, color = color or colors.text, back = back})
+  else
+    drawText(gpu, x, y, value, color, back)
+  end
 end
 
 local function dimensions(app)
   local width, height = app.gpu.getResolution()
-  return width, height, math.max(12, math.min(24, math.floor(width * 0.27)))
+  local side = math.max(12, math.min(24, math.floor(width * 0.27)))
+  local chatWidth = app.chatOpen and width >= 64 and math.max(21, math.min(30, math.floor(width * 0.31))) or 0
+  return width, height, side, chatWidth
+end
+
+local function appendWrapped(lines, value, width, color)
+  value = tostring(value or "")
+  for raw in (value .. "\n"):gmatch("(.-)\n") do
+    if raw == "" then
+      lines[#lines + 1] = {text = "", color = color}
+    else
+      while #raw > width do
+        local split = raw:sub(1, width):match("^.*()%s") or width
+        if split < math.floor(width * 0.55) then split = width end
+        lines[#lines + 1] = {text = raw:sub(1, split), color = color}
+        raw = raw:sub(split + 1):gsub("^%s+", "")
+      end
+      lines[#lines + 1] = {text = raw, color = color}
+    end
+  end
+end
+
+local function buildChatLines(app, width)
+  local lines = {}
+  if app.ai and app.ai:hasKey() then
+    local messages = app.chatMessages or {}
+    if #messages == 0 then
+      appendWrapped(lines, "Ask about the open file, request an explanation or review, or get help debugging. Use PATCH for a proposed file replacement that you can approve before applying.", width, colors.muted)
+    else
+      for _, message in ipairs(messages) do
+        local isUser = message.role == "user"
+        lines[#lines + 1] = {text = isUser and "You:" or "AI:", color = isUser and colors.accent or colors.success}
+        appendWrapped(lines, message.content, width, colors.text)
+      end
+    end
+  else
+    local guide = {
+      "Connect a model to start chatting:",
+      "1. Get an API key from your provider.",
+      "2. Choose OpenAI-compatible or Anthropic.",
+      "3. Enter its HTTPS API endpoint.",
+      "OpenAI: api.openai.com/v1/chat/completions",
+      "Anthropic: api.anthropic.com/v1/messages",
+      "4. Enter the exact model ID from your provider.",
+      "5. Enter your API key at SETUP.",
+      "The key stays in memory until you exit; it is not saved. Your prompts and code go to that provider, and API use may cost money."
+    }
+    if not app.internetAvailable then
+      table.insert(guide, 1, "AI is offline: connect an Internet Card. Editing and running local files still work.")
+    end
+    for _, line in ipairs(guide) do appendWrapped(lines, line, width, colors.muted) end
+  end
+  return lines
+end
+
+local function flushFrame(app, width, height)
+  local gpu, cache = app.gpu, app.renderCache
+  if not cache or cache.width ~= width or cache.height ~= height then
+    cache = {width = width, height = height, rows = {}}
+    app.renderCache = cache
+  end
+  lastForeground, lastBackground = nil, nil
+  for y = 1, height do
+    local commands = frameRows[y] or {}
+    local parts = {}
+    for _, command in ipairs(commands) do
+      local encoded = command.kind .. ":" .. command.x .. ":" ..
+        (command.width or "") .. ":" .. (command.color or "") .. ":" ..
+        (command.back or "") .. ":" .. (command.value or "")
+      parts[#parts + 1] = #encoded .. ":" .. encoded
+    end
+    local signature = table.concat(parts)
+    if cache.rows[y] ~= signature then
+      bg(gpu, colors.background)
+      gpu.fill(1, y, width, 1, " ")
+      for _, command in ipairs(commands) do
+        if command.kind == "fill" then
+          bg(gpu, command.color)
+          gpu.fill(command.x, y, command.width, 1, " ")
+        else
+          drawText(gpu, command.x, y, command.value, command.color, command.back)
+        end
+      end
+      cache.rows[y] = signature
+    end
+  end
+  for y in pairs(cache.rows) do
+    if y > height then cache.rows[y] = nil end
+  end
 end
 
 function M.draw(app)
-  local gpu, width, height, side = app.gpu, dimensions(app)
+  local gpu, width, height, side, chatWidth = app.gpu, dimensions(app)
+  local chatOverlay = app.chatOpen and chatWidth == 0
   local editor = app:currentEditor()
-  lastForeground, lastBackground = nil, nil
-  app.buttons, app.tabButtons, app.fileButtons, app.tabNavigation = {}, {}, {}, nil
-  fill(gpu, 1, 1, width, height, colors.background)
+  app.chatLines = app.chatOpen and buildChatLines(app, math.max(8, (chatOverlay and width or chatWidth) - 2)) or nil
+  frameRows = {}
+  app.buttons, app.tabButtons, app.fileButtons, app.tabNavigation, app.chatButtons = {}, {}, {}, nil, {}
 
   fill(gpu, 1, 1, width, 1, colors.panel)
   local compact = width < 50
   local brand = compact and "OSAI" or "OPENSTUDIO AI"
   text(gpu, 2, 1, brand, colors.accent, math.min(#brand, width - 1))
+  local aiLabel = app.chatOpen and (compact and "C" or "CHAT") or "AI"
   local labels = compact
-    and {{"O", "open"}, {"S", "save"}, {"R", "run"}, {"AI", "ai"}, {"X", "quit"}}
-    or {{"OPEN", "open"}, {"SAVE", "save"}, {"RUN", "run"}, {"AI", "ai"}, {"QUIT", "quit"}}
-  local x = compact and 7 or math.max(17, width - 30)
+    and {{"O", "open"}, {"S", "save"}, {"R", "run"}, {aiLabel, "ai"}, {"X", "quit"}}
+    or {{"OPEN", "open"}, {"SAVE", "save"}, {"RUN", "run"}, {aiLabel, "ai"}, {"QUIT", "quit"}}
+  local requiredWidth = 0
+  for _, item in ipairs(labels) do requiredWidth = requiredWidth + #("[" .. item[1] .. "]") + 1 end
+  local x = compact and 7 or math.max(17, width - requiredWidth + 1)
   for _, item in ipairs(labels) do
     local label = "[" .. item[1] .. "]"
     local labelWidth = math.min(#label, math.max(3, width - x + 1))
@@ -97,39 +215,63 @@ function M.draw(app)
     x = x + slot + 1
   end
 
-  fill(gpu, 1, 3, side, 1, colors.panel)
-  text(gpu, 1, 3, ".. +F +D R X", colors.accent, side)
-  app.fileButtons = {
-    {x1 = 1, x2 = 2, action = "up"},
-    {x1 = 4, x2 = 5, action = "newFile"},
-    {x1 = 7, x2 = 8, action = "newDirectory"},
-    {x1 = 10, x2 = 10, action = "rename"},
-    {x1 = 12, x2 = 12, action = "delete"}
-  }
-  fill(gpu, side + 1, 3, width - side, 1, colors.panel)
-  text(gpu, side + 2, 3, editor and editor.path or "No file open", colors.muted, width - side - 2)
+  if not chatOverlay then
+    fill(gpu, 1, 3, side, 1, colors.panel)
+    text(gpu, 1, 3, ".. +F +D R X", colors.accent, side)
+    app.fileButtons = {
+      {x1 = 1, x2 = 2, action = "up"},
+      {x1 = 4, x2 = 5, action = "newFile"},
+      {x1 = 7, x2 = 8, action = "newDirectory"},
+      {x1 = 10, x2 = 10, action = "rename"},
+      {x1 = 12, x2 = 12, action = "delete"}
+    }
+    fill(gpu, side + 1, 3, width - side - chatWidth, 1, colors.panel)
+    text(gpu, side + 2, 3, editor and editor.path or "No file open", colors.muted, width - side - chatWidth - 2)
 
-  local directory = app.directory
-  text(gpu, 1, 4, directory, colors.muted, side, colors.background)
-  local entries, reason = app:fileList()
-  if not entries then
-    text(gpu, 1, 5, reason or "Cannot list directory", colors.error, side)
-  else
-    local visible = math.max(0, height - 5)
-    local first = math.max(1, math.min(app.fileScroll or 1, math.max(1, #entries - visible + 1)))
-    for offset = 0, math.min(visible - 1, #entries - first) do
-      local entry = entries[first + offset]
-      local row = offset + 5
-      local selected = app.selectedPath == entry.path
-      text(gpu, 1, row, (entry.directory and "[+] " or "    ") .. entry.name,
-        entry.directory and colors.accent or colors.text, side, selected and 0x304050 or colors.background)
-      app.fileButtons[#app.fileButtons + 1] = {x1 = 1, x2 = side, y = row, action = "entry", entry = entry}
+    text(gpu, 1, 4, app.directory, colors.muted, side, colors.background)
+    local entries, reason = app:fileList()
+    if not entries then
+      text(gpu, 1, 5, reason or "Cannot list directory", colors.error, side)
+    else
+      local visible = math.max(0, height - 5)
+      local first = math.max(1, math.min(app.fileScroll or 1, math.max(1, #entries - visible + 1)))
+      for offset = 0, math.min(visible - 1, #entries - first) do
+        local entry = entries[first + offset]
+        local row = offset + 5
+        local selected = app.selectedPath == entry.path
+        text(gpu, 1, row, (entry.directory and "[+] " or "    ") .. entry.name,
+          entry.directory and colors.accent or colors.text, side, selected and 0x304050 or colors.background)
+        app.fileButtons[#app.fileButtons + 1] = {x1 = 1, x2 = side, y = row, action = "entry", entry = entry}
+      end
     end
   end
 
-  local contentX, contentWidth, top, bottom = side + 6, math.max(1, width - side - 5), 4, height - 1
+  local contentX, contentWidth, top, bottom = side + 6, math.max(1, width - side - chatWidth - 5), 4, height - 1
   local numberWidth = math.max(2, #tostring(editor and #editor.lines or 1))
-  if editor then
+  if chatOverlay then
+    contentX, contentWidth = 2, width - 2
+  end
+  if chatOverlay then
+    text(gpu, 2, 3, "AI CHAT", colors.accent, width - 2)
+    local chatContent = app.chatLines or {}
+    local visibleLines = math.max(1, height - 7)
+    app.chatScroll = math.max(0, math.min(app.chatScroll or 0, math.max(0, #chatContent - visibleLines)))
+    local firstLine = math.max(1, #chatContent - visibleLines - app.chatScroll + 1)
+    for index = firstLine, #chatContent do
+      text(gpu, 2, index - firstLine + 4, chatContent[index].text, chatContent[index].color, width - 2)
+    end
+    text(gpu, 2, height - 2, "Click ASK to type a message; scroll for history.", colors.muted, width - 2)
+    local buttonLabels = app.ai and app.ai:hasKey()
+      and {{"ASK", "ask"}, {"PATCH", "patch"}, {"CFG", "cfg"}}
+      or {{"SETUP", "setup"}, {"ASK", "ask"}, {"CLOSE", "close"}}
+    local buttonX = 2
+    for _, item in ipairs(buttonLabels) do
+      local label = "[" .. item[1] .. "]"
+      text(gpu, buttonX, height - 1, label, colors.accent, #label)
+      app.chatButtons[#app.chatButtons + 1] = {x1 = buttonX, x2 = buttonX + #label - 1, y = height - 1, action = item[2]}
+      buttonX = buttonX + #label + 1
+    end
+  elseif editor then
     local bodyHeight = math.max(1, bottom - top + 1)
     if editor.y < editor.scroll then editor.scroll = editor.y end
     if editor.y >= editor.scroll + bodyHeight then editor.scroll = editor.y - bodyHeight + 1 end
@@ -166,10 +308,41 @@ function M.draw(app)
     text(gpu, contentX, top + 1, "Open or create a Lua file to begin.", colors.muted, contentWidth)
   end
 
+  if app.chatOpen and not chatOverlay then
+    local chatX = width - chatWidth + 1
+    fill(gpu, chatX, 3, chatWidth, height - 3, colors.panel)
+    text(gpu, chatX + 1, 3, "AI CHAT", colors.accent, chatWidth - 2, colors.panel)
+    local chatContent = app.chatLines or {}
+    local visibleLines = math.max(1, height - 8)
+    app.chatScroll = math.max(0, math.min(app.chatScroll or 0, math.max(0, #chatContent - visibleLines)))
+    local firstLine = math.max(1, #chatContent - visibleLines - app.chatScroll + 1)
+    for index = firstLine, #chatContent do
+      text(gpu, chatX + 1, index - firstLine + 4, chatContent[index].text,
+        chatContent[index].color, chatWidth - 2, colors.panel)
+    end
+    text(gpu, chatX + 1, height - 2, "ASK opens the message prompt.", colors.muted, chatWidth - 2, colors.panel)
+    local buttonLabels = app.ai and app.ai:hasKey()
+      and {{"ASK", "ask"}, {"PATCH", "patch"}, {"CFG", "cfg"}}
+      or {{"SETUP", "setup"}, {"ASK", "ask"}, {"X", "close"}}
+    local buttonX = chatX + 1
+    for _, item in ipairs(buttonLabels) do
+      local label = "[" .. item[1] .. "]"
+      text(gpu, buttonX, height - 1, label, colors.accent, #label, colors.panel)
+      app.chatButtons[#app.chatButtons + 1] = {x1 = buttonX, x2 = buttonX + #label - 1, y = height - 1, action = item[2]}
+      buttonX = buttonX + #label + 1
+    end
+  end
+
   fill(gpu, 1, height, width, 1, colors.panel)
   local position = editor and ("Ln " .. editor.y .. ", Col " .. editor.x) or "No file"
   local messageColor = app.errorLine and colors.error or colors.muted
   text(gpu, 2, height, position .. "  " .. (app.message or "Ready"), messageColor, width - 2)
+  flushFrame(app, width, height)
+  frameRows = nil
+end
+
+local function restoreAfterOverlay(app)
+  app.renderCache = nil
 end
 
 local function drawBox(app, title, lines, offset, tint)
@@ -204,10 +377,10 @@ function M.prompt(app, label, initial, masked)
     local shown = masked and string.rep("*", #value) or value
     text(gpu, left + 1, top + 2, shown .. "_", colors.text, boxWidth - 2, colors.background)
     local name, _, char, code = app.event.pull()
-    if name == "interrupted" then return nil end
+    if name == "interrupted" then restoreAfterOverlay(app); return nil end
     if name == "key_down" then
-      if code == keys.enter then return value
-      elseif code == escape then return nil
+      if code == keys.enter then restoreAfterOverlay(app); return value
+      elseif code == escape then restoreAfterOverlay(app); return nil
       elseif code == keys.back then value = value:sub(1, -2)
       elseif char and char >= 32 and char <= 126 and #value < 240 then value = value .. string.char(char) end
     end
@@ -221,13 +394,13 @@ function M.confirmDiff(app, before, after)
     M.draw(app)
     local available = drawBox(app, "PROPOSED CHANGE - y applies, n rejects", lines, offset)
     local name, _, char, code = app.event.pull()
-    if name == "interrupted" then return false end
+    if name == "interrupted" then restoreAfterOverlay(app); return false end
     if name == "key_down" then
-      if char == string.byte("y") or char == string.byte("Y") then return true end
-      if char == string.byte("n") or char == string.byte("N") or code == escape then return false end
+      if char == string.byte("y") or char == string.byte("Y") then restoreAfterOverlay(app); return true end
+      if char == string.byte("n") or char == string.byte("N") or code == escape then restoreAfterOverlay(app); return false end
       if code == keys.down then offset = math.min(math.max(0, #lines - available), offset + 1)
       elseif code == keys.up then offset = math.max(0, offset - 1)
-      elseif code == keys.enter then return false end
+      elseif code == keys.enter then restoreAfterOverlay(app); return false end
     end
   end
 end
@@ -253,7 +426,10 @@ function M.showText(app, title, content)
     M.draw(app)
     local available = drawBox(app, title, lines, offset)
     local name, _, _, code = app.event.pull()
-    if name == "interrupted" or name == "key_down" and (code == escape or code == keys.enter) then return end
+    if name == "interrupted" or name == "key_down" and (code == escape or code == keys.enter) then
+      restoreAfterOverlay(app)
+      return
+    end
     if name == "key_down" then
       if code == keys.down then offset = math.min(math.max(0, #lines - available), offset + 1)
       elseif code == keys.up then offset = math.max(0, offset - 1)
