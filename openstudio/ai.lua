@@ -3,7 +3,9 @@ local editor = require("openstudio.editor")
 local files = require("openstudio.files")
 
 local M = {}
-local CONFIG_PATH = "/home/.openstudio-ai"
+local CONFIG_DIRECTORY = "/home/.openstudio-ai"
+local CONFIG_PATH = CONFIG_DIRECTORY .. "/settings"
+local LEGACY_CONFIG_PATH = CONFIG_DIRECTORY
 local MAX_CONTEXT = 18000
 local MAX_RESPONSE = 24000
 
@@ -63,8 +65,12 @@ local function loadConfig(filesystem, serialization)
     model = "",
     key = nil
   }
-  if not filesystem.exists(CONFIG_PATH) then return defaults end
-  local handle = filesystem.open(CONFIG_PATH, "r")
+  local path = CONFIG_PATH
+  if not filesystem.exists(path) then
+    if not filesystem.exists(LEGACY_CONFIG_PATH) or filesystem.isDirectory(LEGACY_CONFIG_PATH) then return defaults end
+    path = LEGACY_CONFIG_PATH
+  end
+  local handle = filesystem.open(path, "r")
   if not handle then return defaults end
   local text = handle:read(4096) or ""
   handle:close()
@@ -79,8 +85,8 @@ local function loadConfig(filesystem, serialization)
 end
 
 local function saveConfig(filesystem, serialization, config)
-  local ok, reason = filesystem.makeDirectory("/home/.openstudio-ai")
-  if not ok and not filesystem.isDirectory("/home/.openstudio-ai") then return nil, reason end
+  local ok, reason = filesystem.makeDirectory(CONFIG_DIRECTORY)
+  if not ok and not filesystem.isDirectory(CONFIG_DIRECTORY) then return nil, reason end
   local handle, openError = filesystem.open(CONFIG_PATH, "w")
   if not handle then return nil, openError end
   local wrote, writeError = handle:write(serialization.serialize({
