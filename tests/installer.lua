@@ -122,7 +122,7 @@ end
 dofile("install.lua")
 assert(files["/usr/bin/openstudio.lua"], "launcher should be installed")
 for _, module in ipairs({
-  "app.lua", "ai.lua", "agent.lua", "editor.lua", "files.lua", "json.lua",
+  "app.lua", "ai.lua", "agent.lua", "editor.lua", "files.lua", "github.lua", "json.lua",
   "lexer.lua", "patch.lua", "runner.lua", "ui.lua"
 }) do
   assert(files["/usr/lib/openstudio/" .. module], module .. " should be installed")
