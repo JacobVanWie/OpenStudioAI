@@ -56,6 +56,8 @@ The app validates that endpoints start with HTTPS. A local server that only expo
 - The API key is masked during entry and stored in plain text with the provider name, endpoint, and model ID in `/home/.openstudio-ai/settings`. This is not encrypted. Anyone who can read the file can use the key; secure the computer and revoke the key if its storage is exposed.
 - Use **CFG** to change provider settings. Leave the key prompt blank to keep the current saved key, or enter `DELETE` to remove it from local settings.
 - Chat requests include your prompt, recent chat turns, and the active file's source. Up to three literal `require("module")` dependencies beside that file and a relevant captured runtime error may also be sent.
+- The **AGT** coding agent is limited to `/home`; it excludes OpenStudio settings, credential-like files, and the detected IDE installation/source. It sends a bounded initial directory listing and reads additional files only when needed. Agent prompts, approved program output, and runtime errors are sent to the configured provider. Review these contents before use.
+- Agent directory creation, file writes, and Lua execution require a separate confirmation each time. Programs run with ordinary OpenOS permissions, not in a sandbox, and may access the filesystem, components, or network. Do not approve a run unless you trust the program and its effects. The agent has no delete action.
 - Review the provider's data-retention and privacy terms before sending code. Never paste an API key into chat or source code.
 - Providers may charge for API use. Review their current pricing and rate limits before sending requests. OpenStudio AI currently requests up to 700 output tokens per response.
 

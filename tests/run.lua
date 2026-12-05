@@ -6,6 +6,7 @@ local editor = require("openstudio.editor")
 local runner = require("openstudio.runner")
 local files = require("openstudio.files")
 local patch = require("openstudio.patch")
+local agentModule = require("openstudio.agent")
 
 local function equal(actual, expected, message)
   assert(actual == expected, (message or "values differ") .. ": " .. tostring(actual) .. " ~= " .. tostring(expected))
@@ -74,6 +75,92 @@ assert(not files.join(fakeFiles, "/home", "../private.lua"))
 local diff = table.concat(patch.diff("print('old')", "print('new')"), "\n")
 assert(diff:find("- print('old')", 1, true))
 assert(diff:find("+ print('new')", 1, true))
+
+local agentFiles = {
+  ["/home/project/main.lua"] = "print('unique search phrase')\n",
+  ["/home/project/notes.txt"] = "project notes\n",
+  ["/home/project/.env.local"] = "SECRET=do-not-share\n",
+  ["/home/ide-source/openstudio/app.lua"] = "IDE source\n"
+}
+local agentDirectories = {
+  ["/home"] = true,
+  ["/home/project"] = true,
+  ["/home/ide-source"] = true,
+  ["/home/ide-source/openstudio"] = true,
+  ["/home/.ssh"] = true,
+  ["/home/.openstudio-ai"] = true
+}
+local agentListings = {
+  ["/home"] = {"project/", "ide-source/", ".ssh/", ".openstudio-ai/"},
+  ["/home/project"] = {"main.lua", "notes.txt", ".env.local"},
+  ["/home/ide-source"] = {"openstudio/"},
+  ["/home/ide-source/openstudio"] = {"app.lua"}
+}
+local function canonicalAgentPath(path)
+  local parts = {}
+  for part in path:gmatch("[^/]+") do
+    if part == ".." then table.remove(parts)
+    elseif part ~= "." then parts[#parts + 1] = part end
+  end
+  return "/" .. table.concat(parts, "/")
+end
+local agentFilesystem = {
+  canonical = canonicalAgentPath,
+  concat = function(path, child) return path .. (path:sub(-1) == "/" and "" or "/") .. child end,
+  path = function(path) return path:match("^(.*)/[^/]*$") end,
+  exists = function(path) return agentFiles[path] ~= nil or agentDirectories[path] == true end,
+  isDirectory = function(path) return agentDirectories[path] == true end,
+  list = function(path)
+    local entries, index = agentListings[path] or {}, 0
+    return function()
+      index = index + 1
+      return entries[index]
+    end
+  end,
+  open = function(path, mode)
+    if mode == "w" then return nil, "write not expected in a prepare test" end
+    local content, position = agentFiles[path], 1
+    if not content then return nil, "missing" end
+    return {
+      read = function(_, count)
+        local chunk = content:sub(position, position + count - 1)
+        position = position + #chunk
+        return chunk ~= "" and chunk or nil
+      end,
+      close = function() return true end
+    }
+  end
+}
+local localAgent = agentModule.new(agentFilesystem, "@/home/ide-source/openstudio/app.lua")
+local protectedPath, protectedReason = localAgent:resolve("/home/.openstudio-ai/settings")
+assert(not protectedPath and protectedReason:find("protected", 1, true))
+assert(not localAgent:resolve("/home/.ssh/id_ed25519"))
+assert(not localAgent:resolve("/home/project/.env.local"))
+assert(not localAgent:resolve("/home/ide-source/openstudio/app.lua"))
+assert(not localAgent:resolve("/etc/passwd"))
+assert(not localAgent:resolve("/home/project/../../etc/passwd"))
+equal(localAgent:resolve("main.lua", "/home/project"), "/home/project/main.lua")
+local homeListing = assert(localAgent:prepare({action = "list", path = "/home"}))
+assert(not homeListing.text:find("ide-source", 1, true))
+assert(not homeListing.text:find(".ssh", 1, true))
+assert(not homeListing.text:find(".openstudio-ai", 1, true))
+local projectListing = assert(localAgent:prepare({action = "list", path = "/home/project"}))
+assert(not projectListing.text:find(".env.local", 1, true))
+local searchResult = assert(localAgent:prepare({action = "search", query = "unique search"}))
+assert(searchResult.text:find("/home/project/main.lua:1", 1, true))
+local safeWrite = assert(localAgent:prepare({
+  action = "write", path = "/home/project/new.lua", content = "print('new')"
+}))
+equal(safeWrite.kind, "write")
+assert(not localAgent:performReadAction({action = "write", path = "/home/project/new.lua", content = ""}))
+local mkdir = assert(localAgent:prepare({action = "mkdir", path = "/home/project/new-dir"}))
+equal(mkdir.kind, "mkdir")
+local runAction = assert(localAgent:prepare({action = "run", path = "/home/project/main.lua"}))
+equal(runAction.kind, "run")
+assert(not localAgent:prepare({action = "run", path = "/home/project/notes.txt"}))
+local parsedAgentAction = assert(agentModule.parseAction('```json\n{"action":"read","path":"/home/project/main.lua"}\n```', json))
+equal(parsedAgentAction.action, "read")
+assert(not agentModule.parseAction("not json", json))
 
 local captured = {}
 local runOk = runner.run("tests/fixtures/ok.lua", function(line) captured[#captured + 1] = line end)
@@ -216,6 +303,31 @@ local pastedPrompt = {
 }
 equal(ui.prompt(pastedPrompt, "Paste API endpoint", ""), "https://paste.example/key",
   "clipboard events should paste into setup prompts")
+local textAreaEvents = {
+  {"clipboard", "keyboard", "first line\nsecond line", "player", false},
+  {"key_down", "keyboard", 0, 28, "player", true}
+}
+local textAreaEventIndex = 0
+local textAreaApp = {
+  gpu = gpu,
+  keyboard = {
+    keys = {enter = 28, escape = 1, back = 14, delete = 211},
+    isControlDown = function() return controlDown end
+  },
+  event = {pull = function()
+    textAreaEventIndex = textAreaEventIndex + 1
+    controlDown = textAreaEvents[textAreaEventIndex][6] == true
+    return table.unpack(textAreaEvents[textAreaEventIndex])
+  end},
+  buttons = {},
+  documents = {},
+  active = 0,
+  directory = "/home",
+  fileList = function() return {} end,
+  currentEditor = function() return nil end
+}
+equal(ui.textArea(textAreaApp, "Chat message", ""), "first line\nsecond line",
+  "the multiline chat composer should preserve clipboard line breaks")
 local highlightedEditor = editor.new("/home/highlight.lua", "return 1\nprint('next line')")
 local renderApp = {
   gpu = gpu,
