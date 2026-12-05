@@ -78,15 +78,31 @@ local filesystem = {
 }
 
 package.loaded.component = nil
+package.loaded.computer = nil
 package.loaded.filesystem = nil
 package.loaded.internet = nil
 package.preload.component = function() return {isAvailable = function() return true end} end
+local uptime = 0
+package.preload.computer = function()
+  return {uptime = function() uptime = uptime + 0.125; return uptime end}
+end
 package.preload.filesystem = function() return filesystem end
+local currentCacheBuster, previousCacheBuster
 package.preload.internet = function()
   return {
-    request = function(url)
-      local relative = url:match("/main/(.+)$")
-      assert(relative, "installer should request repository files from the configured branch")
+    request = function(url, data, headers)
+      local relative = url:match("/main/([^?]+)")
+      local cacheBuster = url:match("[?]openstudio_cache=([%d%-]+)$")
+      assert(relative and cacheBuster, "installer requests should have a unique cache-busting query")
+      assert(data == nil, "module downloads should use GET")
+      assert(headers["Cache-Control"] == "no-cache" and headers.Pragma == "no-cache",
+        "module downloads should request uncached responses")
+      if relative == "openstudio/app.lua" then
+        previousCacheBuster = currentCacheBuster
+        currentCacheBuster = cacheBuster
+        assert(currentCacheBuster ~= previousCacheBuster, "each installer run should use a new cache buster")
+      end
+      assert(cacheBuster == currentCacheBuster, "one install should use one consistent cache buster")
       local input = assert(io.open(relative, "rb"))
       local contents = input:read("*a")
       input:close()

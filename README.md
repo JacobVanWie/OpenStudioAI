@@ -7,12 +7,12 @@ OpenStudio AI is a standalone, offline-capable graphical Lua editor for OpenComp
 On an OpenOS computer with an Internet Card, run:
 
 ```sh
-wget https://raw.githubusercontent.com/JacobVanWie/OpenStudioAI/main/install.lua /tmp/openstudio-install.lua
+wget https://raw.githubusercontent.com/JacobVanWie/OpenStudioAI/main/install.lua?cacheBust=1 /tmp/openstudio-install.lua
 lua /tmp/openstudio-install.lua
 openstudio
 ```
 
-The installer downloads each application file over HTTPS to a temporary sibling in its install directory, then renames it into place. It installs the launcher at `/usr/bin/openstudio.lua` and modules under `/usr/lib/openstudio`; it does not stage the full application in `/tmp`, which is often a small memory filesystem. No package manager, Pastebin, or third-party installer is used. To install from a branch before it is merged to `main`, edit the `branch` value near the top of `install.lua`.
+The installer downloads each application file over HTTPS to a temporary sibling in its install directory, then renames it into place. It adds a fresh cache-busting query and `no-cache` headers to every request, so updates do not need an OpenOS reinstall. To update later, rerun these commands and change `cacheBust=1` to a new value to avoid a cached copy of the installer itself. It installs the launcher at `/usr/bin/openstudio.lua` and modules under `/usr/lib/openstudio`; it does not stage the full application in `/tmp`, which is often a small memory filesystem. No package manager, Pastebin, or third-party installer is used. To install from a branch before it is merged to `main`, edit the `branch` value near the top of `install.lua`.
 
 Requires OpenOS, a screen, and a GPU. An Internet Card is optional and is only needed for AI requests. The installer does not need elevated network services beyond OpenOS's Internet API; writing to `/usr` may require a writable filesystem.
 
