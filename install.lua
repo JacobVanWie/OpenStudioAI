@@ -9,6 +9,7 @@ local destination = "/usr/lib/openstudio"
 local files = {
   "openstudio/app.lua",
   "openstudio/ai.lua",
+  "openstudio/agent.lua",
   "openstudio/editor.lua",
   "openstudio/files.lua",
   "openstudio/json.lua",
