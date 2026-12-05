@@ -1,0 +1,108 @@
+local files, directories = {}, {["/"] = true}
+
+local function canonical(path)
+  local parts = {}
+  for segment in path:gmatch("[^/]+") do
+    if segment == ".." then table.remove(parts)
+    elseif segment ~= "." then parts[#parts + 1] = segment end
+  end
+  local result = "/" .. table.concat(parts, "/")
+  return result == "" and "/" or result
+end
+
+local function makeDirectory(path)
+  path = canonical(path)
+  if path == "/" then directories[path] = true; return true end
+  local parent = path:match("^(.*)/[^/]*$") or "/"
+  if parent == "" then parent = "/" end
+  makeDirectory(parent)
+  directories[path] = true
+  return true
+end
+
+local function openFile(path, mode)
+  path = canonical(path)
+  if mode == "w" then
+    local buffer = ""
+    return {
+      write = function(_, value) buffer = buffer .. value; files[path] = buffer; return true end,
+      close = function() files[path] = buffer; return true end
+    }
+  end
+  local content, position = files[path], 1
+  if not content then return nil, "missing file" end
+  return {
+    read = function(_, count)
+      local chunk = content:sub(position, position + count - 1)
+      position = position + #chunk
+      return chunk ~= "" and chunk or nil
+    end,
+    close = function() return true end
+  }
+end
+
+local function concat(path, child)
+  return canonical(path .. "/" .. child)
+end
+
+local function pathParent(path)
+  return (path:match("^(.*)/[^/]*$") or "") .. "/"
+end
+
+local filesystem = {
+  concat = concat,
+  path = pathParent,
+  exists = function(path) return files[canonical(path)] ~= nil or directories[canonical(path)] == true end,
+  isDirectory = function(path) return directories[canonical(path)] == true end,
+  makeDirectory = makeDirectory,
+  open = openFile,
+  remove = function(path)
+    path = canonical(path)
+    files[path], directories[path] = nil, nil
+    for name in pairs(files) do
+      if name:sub(1, #path + 1) == path .. "/" then files[name] = nil end
+    end
+    for name in pairs(directories) do
+      if name:sub(1, #path + 1) == path .. "/" then directories[name] = nil end
+    end
+    return true
+  end
+}
+
+package.loaded.component = nil
+package.loaded.filesystem = nil
+package.loaded.internet = nil
+package.preload.component = function() return {isAvailable = function() return true end} end
+package.preload.filesystem = function() return filesystem end
+package.preload.internet = function()
+  return {
+    request = function(url)
+      local relative = url:match("/main/(.+)$")
+      assert(relative, "installer should request repository files from the configured branch")
+      local input = assert(io.open(relative, "rb"))
+      local contents = input:read("*a")
+      input:close()
+      local sent = false
+      return setmetatable({close = function() end}, {
+        __index = {response = function() return 200, "OK", {} end},
+        __call = function()
+          if sent then return nil end
+          sent = true
+          return contents
+        end
+      })
+    end
+  }
+end
+
+dofile("install.lua")
+assert(files["/usr/bin/openstudio.lua"], "launcher should be installed")
+for _, module in ipairs({
+  "app.lua", "ai.lua", "editor.lua", "files.lua", "json.lua",
+  "lexer.lua", "patch.lua", "runner.lua", "ui.lua"
+}) do
+  assert(files["/usr/lib/openstudio/" .. module], module .. " should be installed")
+end
+assert(not directories["/tmp/openstudio-ai-install"], "installer should clean its staging directory")
+
+print("Installer smoke test passed.")
