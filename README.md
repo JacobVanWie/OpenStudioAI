@@ -12,7 +12,7 @@ lua /tmp/openstudio-install.lua
 openstudio
 ```
 
-The installer downloads the application files from this repository over HTTPS, stages them under `/tmp`, and installs the launcher at `/usr/bin/openstudio.lua` and modules under `/usr/lib/openstudio`. No package manager, Pastebin, or third-party installer is used. To install from a branch before it is merged to `main`, edit the `branch` value near the top of `install.lua`.
+The installer downloads each application file over HTTPS to a temporary sibling in its install directory, then renames it into place. It installs the launcher at `/usr/bin/openstudio.lua` and modules under `/usr/lib/openstudio`; it does not stage the full application in `/tmp`, which is often a small memory filesystem. No package manager, Pastebin, or third-party installer is used. To install from a branch before it is merged to `main`, edit the `branch` value near the top of `install.lua`.
 
 Requires OpenOS, a screen, and a GPU. An Internet Card is optional and is only needed for AI requests. The installer does not need elevated network services beyond OpenOS's Internet API; writing to `/usr` may require a writable filesystem.
 
