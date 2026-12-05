@@ -1,10 +1,12 @@
 local component = require("component")
+local computer = require("computer")
 local filesystem = require("filesystem")
 local internet = require("internet")
 
 local repository = "JacobVanWie/OpenStudioAI"
 local branch = "main"
 local destination = "/usr/lib/openstudio"
+local cacheBuster = tostring(os.time()) .. "-" .. tostring(math.floor(computer.uptime() * 1000))
 
 local files = {
   "openstudio/app.lua",
@@ -36,8 +38,12 @@ local function removeIfExists(path)
 end
 
 local function download(relative, target)
-  local url = "https://raw.githubusercontent.com/" .. repository .. "/" .. branch .. "/" .. relative
-  local requestOk, stream = pcall(internet.request, url)
+  local url = "https://raw.githubusercontent.com/" .. repository .. "/" .. branch .. "/" ..
+    relative .. "?openstudio_cache=" .. cacheBuster
+  local requestOk, stream = pcall(internet.request, url, nil, {
+    ["Cache-Control"] = "no-cache",
+    ["Pragma"] = "no-cache"
+  })
   if not requestOk or not stream then
     return nil, "request failed for " .. relative .. "; check the Internet connection."
   end
