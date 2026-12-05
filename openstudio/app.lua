@@ -390,9 +390,6 @@ function M.run()
       "\n--- allowed computer scope: /home (protected files omitted) ---\n" ..
       (listing and listing.text or "Unable to list /home"):sub(1, 4000)
     local history = {}
-    for _, message in ipairs(app.chatMessages) do
-      history[#history + 1] = {role = message.role, content = message.content}
-    end
     local agentTaskAdded = false
     local nextPrompt = request
     saveChatMessage("user", "Agent task: " .. request)

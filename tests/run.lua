@@ -219,6 +219,7 @@ local internet = {
     requestHeaders, requestBody = headers, body
     local response, sent = '{"choices":[{"message":{"content":"mock answer"}}]}', false
     return setmetatable({close = function() end}, {
+      __index = {response = function() return 200, "OK", {} end},
       __call = function()
         if sent then return nil end
         sent = true
@@ -239,6 +240,19 @@ assert(restoredAI:configure("openai-compatible", "https://example.test/v1/chat/c
 assert(not restoredAI:hasKey(), "DELETE should clear the locally saved credential")
 local clearedAI = ai.new(fakeFilesystem, serialization, internet)
 assert(not clearedAI:hasKey(), "cleared credentials should stay cleared after restart")
+local failedInternet = {
+  request = function()
+    return setmetatable({close = function() end}, {
+      __index = {response = function() return 413, "Payload Too Large", {} end},
+      __call = function() error("response body unavailable") end
+    })
+  end
+}
+local diagnosticAI = ai.new(fakeFilesystem, serialization, failedInternet)
+assert(diagnosticAI:configure("openai-compatible", "https://example.test/v1/chat/completions", "model-x", "test-secret"))
+local _, responseError = diagnosticAI:ask("agent", "create a demo", "bounded context")
+assert(responseError:find("HTTP 413", 1, true), "agent should report provider HTTP errors")
+assert(not responseError:find("test-secret", 1, true), "provider diagnostics must not expose API keys")
 local context = aiClient:context("/home/main.lua", 'local helper = require("helper")', "runtime error")
 assert(context:find("return 3", 1, true))
 local answer = aiClient:ask("debug", "diagnose", context)

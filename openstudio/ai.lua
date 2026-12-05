@@ -9,6 +9,26 @@ local LEGACY_CONFIG_PATH = CONFIG_DIRECTORY
 local MAX_CONTEXT = 18000
 local MAX_RESPONSE = 24000
 
+local function safeDetail(value, key)
+  local detail = tostring(value or "")
+  if key and key ~= "" then
+    local pattern = key:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1")
+    detail = detail:gsub(pattern, "[redacted]")
+  end
+  detail = detail:gsub("https?://%S+", "[endpoint]"):gsub("[%c]", " ")
+  return detail:sub(1, 200)
+end
+
+local function responseInfo(request)
+  local metadata = getmetatable(request)
+  local index = type(metadata) == "table" and metadata.__index
+  local response = type(index) == "table" and index.response
+  if type(response) ~= "function" then return nil end
+  local ok, status, message = pcall(response)
+  if not ok then return nil end
+  return tonumber(status), type(message) == "string" and message or nil
+end
+
 local adapters = {
   ["openai-compatible"] = {
     headers = function(key)
@@ -201,10 +221,23 @@ function M.new(filesystem, serialization, internet)
         chunks[#chunks + 1] = chunk
       end
     end)
+    local status, statusMessage = responseInfo(request)
     pcall(function() request.close() end)
-    if not readOk then return nil, "AI response could not be read; check the network and endpoint." end
+    if not readOk then
+      local detail = status and ("HTTP " .. status .. (statusMessage and " " .. statusMessage or ""))
+        or safeDetail(readError, self.key)
+      return nil, "AI response could not be read: " .. safeDetail(detail, self.key)
+    end
 
-    local decoded, decodeError = json.decode(table.concat(chunks))
+    local responseBody = table.concat(chunks)
+    local decoded, decodeError = json.decode(responseBody)
+    if status and (status < 200 or status >= 300) then
+      local providerError = decoded and decoded.error
+      if type(providerError) == "table" then providerError = providerError.message end
+      if type(providerError) ~= "string" and decoded then providerError = decoded.message end
+      local detail = providerError or statusMessage or "request rejected"
+      return nil, "AI provider HTTP " .. status .. ": " .. safeDetail(detail, self.key)
+    end
     if not decoded then return nil, "AI returned an unreadable response: " .. tostring(decodeError) end
     local answer = adapter.decode(decoded)
     if type(answer) ~= "string" then return nil, "AI response did not contain a message." end
